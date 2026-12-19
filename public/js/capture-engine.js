@@ -446,20 +446,13 @@ export class CaptureEngine {
     return devices;
   }
 
-  async connectInputDevice(deviceId = this.selectedDeviceId, deviceLabel = '') {
-    await this.unlockAudio();
-    this.selectedDeviceId = deviceId;
-    if (deviceLabel) this.selectedDeviceLabel = deviceLabel;
-
-    this._disconnectMic();
-
-    if (deviceId === 'seed-voice') {
-      this.selectedDeviceLabel = 'Internal Vocal Reference (CC0-1.0 DSP)';
-      return { mode: 'seed-voice', label: this.selectedDeviceLabel };
+  async requestMic(deviceId = this.selectedDeviceId) {
+    const policy = document.permissionsPolicy || document.featurePolicy;
+    if (policy?.allowsFeature?.('microphone') === false) {
+      throw new Error('This page blocks microphone access. Open Phaser directly in Chrome. If still blocked, this host does not allow recording.');
     }
-
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      throw new Error('Microphone unavailable. Reconnect and retry.');
+      throw new Error('Microphone unavailable. Open the HTTPS link directly in Chrome.');
     }
 
     const audioConstraints = {
@@ -472,15 +465,46 @@ export class CaptureEngine {
       audioConstraints.deviceId = { exact: deviceId };
     }
 
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: audioConstraints,
-      video: false,
-    });
+    try {
+      return await navigator.mediaDevices.getUserMedia({ audio: audioConstraints, video: false });
+    } catch (error) {
+      if (['NotAllowedError','SecurityError','PermissionDeniedError'].includes(error.name) ||
+          /access denied|permission denied/i.test(error.message)) {
+        throw new Error('Microphone blocked. Open in Chrome, allow Microphone in site permissions and Android Settings → Apps → Chrome → Permissions, then retry Record.');
+      }
+      if (error.name === 'NotReadableError') throw new Error('Microphone busy. Close other audio apps and retry Record.');
+      if (error.name === 'NotFoundError') throw new Error('Microphone not found. Select the default input and retry.');
+      throw error;
+    }
+  }
 
+  async connectInputDevice(deviceId = this.selectedDeviceId, deviceLabel = '', cancelled = () => false) {
+    if (deviceId === 'seed-voice') {
+      this.selectedDeviceId = deviceId;
+      this._disconnectMic();
+      this.selectedDeviceLabel = 'Internal Vocal Reference (CC0-1.0 DSP)';
+      return { mode: 'seed-voice', label: this.selectedDeviceLabel };
+    }
+
+    // Ask in the button gesture, before asynchronous worklet loading.
+    const stream = await this.requestMic(deviceId);
+    try {
+      if (!cancelled()) await this.unlockAudio();
+      if (cancelled()) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
+      this._disconnectMic();
+      this.sourceNode = this.audioCtx.createMediaStreamSource(stream);
+      this.sourceNode.connect(this.workletNode);
+    } catch (error) {
+      stream.getTracks().forEach(track => track.stop());
+      this.sourceNode = null;
+      throw error;
+    }
+    this.selectedDeviceId = deviceId;
+    if (deviceLabel) this.selectedDeviceLabel = deviceLabel;
     this.mediaStream = stream;
-    this.sourceNode = this.audioCtx.createMediaStreamSource(stream);
-    this.sourceNode.connect(this.workletNode);
-
     const track = stream.getAudioTracks()[0];
     if (track && track.label) {
       this.selectedDeviceLabel = track.label;

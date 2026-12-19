@@ -46,10 +46,10 @@ test('two PCM layers, pattern, first chord and drum MIDI share a downbeat', asyn
   const {app, notes, drums, layers} = fixture();
   t.after(() => app._stopAll());
   await app._toggleSharedTransport();
-  assert.deepEqual(layers,[4.08,4.08]);
-  assert.equal(drums[0][2],4.08);
-  assert.ok(notes.some(([m,,o]) => m === 60 && o.atTime === 4.08));
-  assert.ok(notes.some(([m,v,o]) => m === 36 && v === 80 && o.instrumentId === 'studio-kit' && o.atTime === 4.08));
+  assert.deepEqual(layers,[4.02,4.02]);
+  assert.equal(drums[0][2],4.02);
+  assert.ok(notes.some(([m,,o]) => m === 60 && o.atTime === 4.02));
+  assert.ok(notes.some(([m,v,o]) => m === 36 && v === 80 && o.instrumentId === 'studio-kit' && o.atTime === 4.02));
   app._stopAll();
   assert.equal(app.engine.activeLayerSources.length,0);
   assert.equal(app.sequencer.isPlaying,false);
@@ -71,7 +71,7 @@ test('captured MIDI replays once with audio-clock duration, offset and velocity'
   app._applyActiveChord = app._renderProgression = noop;
   app.transport.pump();
   app.transport.pump();
-  assert.deepEqual(notes.filter(n=>n[0]===79),[[79,103,{instrumentId:'warm-ep',atTime:4.83,durationSec:.5}]]);
+  assert.deepEqual(notes.filter(n=>n[0]===79),[[79,103,{instrumentId:'warm-ep',atTime:4.77,durationSec:.5}]]);
 });
 
 test('late scheduler skips missed beats and preserves two-beat chord grid', t => {
@@ -228,4 +228,25 @@ test('Stop while idle and repeated Stop allocate no nodes, even after a disconne
   engine.cancelSources();
   assert.equal(count,2);
   assert.equal(engine.sources.size,0);
+});
+
+test('mic permission request precedes worklet loading and denial preserves input', async () => {
+  const engine = new CaptureEngine();
+  const events = [];
+  engine.requestMic = async () => { events.push('permission'); throw Error('denied'); };
+  engine.unlockAudio = async () => events.push('worklet');
+  const pending = engine.connectInputDevice('external');
+  assert.deepEqual(events,['permission']);
+  await assert.rejects(pending,/denied/);
+  assert.equal(engine.selectedDeviceId,'default');
+  assert.equal(engine.isRecording,false);
+});
+
+test('a stream granted after Stop is closed before connecting', async () => {
+  const engine = new CaptureEngine();
+  let closed = false;
+  engine.requestMic = async () => ({getTracks:()=>[{stop(){closed=true;}}]});
+  await engine.connectInputDevice('default','',()=>true);
+  assert.equal(closed,true);
+  assert.equal(engine.mediaStream,null);
 });

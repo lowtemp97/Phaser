@@ -1309,14 +1309,14 @@ class PhaserApp {
           humanFeel: this.forgeFeel / 100, energy: this.forgeEnergy / 100,
         });
         const ctx = this.engine.audioCtx;
-        this.transport.start(ctx, mode, ctx.currentTime + 0.08, {
+        this.transport.start(ctx, mode, ctx.currentTime + 0.02, {
           bpm: () => this.forgePreview.sketch.bpm,
           step: (...args) => this.forgePreview.scheduleTick(...args),
         });
         return;
       }
       const layers = mode === 'mix' || mode === 'session' ? this.engine.prepareLayers(this.spark.layers) : null;
-      const epoch = this.engine.audioCtx.currentTime + 0.08;
+      const epoch = this.engine.audioCtx.currentTime + 0.02;
       if (layers) {
         await this.engine.playLayers(this.spark.layers, {
           prepared: layers, startAt: epoch, onEnded: () => this._syncSharedTransportButton(),
@@ -1549,8 +1549,15 @@ class PhaserApp {
     };
     this._activeTake = take;
     this._syncSharedTransportButton();
+    const help = document.getElementById('captureHelp');
+    help.hidden = true;
     try {
-      if (!await this._ensureUnlocked(false) || take.cancelled) return;
+      const ready = this._ensureUnlocked(false);
+      if (!take.seed && this.engine.inputTrack?.readyState !== 'live') {
+        this.el.recordBtnLabel.textContent = 'Allow mic…';
+        await this.engine.connectInputDevice(this.engine.selectedDeviceId, '', () => take.cancelled);
+      }
+      if (!await ready || take.cancelled) return;
 
       if (this.countInEnabled) {
         take.state = 'counting';
@@ -1587,9 +1594,11 @@ class PhaserApp {
     } catch (err) {
       if (this._activeTake === take && take.state === 'recording') await this._stopAll();
       else if (this._activeTake === take && this.engine.isRecording) this.engine.abortRecording();
-      this.showToast(err.message || 'Recording failed to start.');
+      help.textContent = err.message || 'Recording failed to start.';
+      help.hidden = false;
     } finally {
       if (this._activeTake === take && take.state !== 'recording') {
+        this.el.recordBtnLabel.textContent = `Rec Layer ${this.armedLayerIndex + 1}`;
         this._activeTake = null;
         this._syncSharedTransportButton();
       }
