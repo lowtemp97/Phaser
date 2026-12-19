@@ -1,35 +1,49 @@
-// Package the static ES module graph and DSP without a server or third-party tooling.
+// Bundle Phaser's named ES imports as private closures. No runtime module
+// requests, dynamic import, eval or blob URLs are needed to start playback.
 import { readFileSync, writeFileSync } from 'node:fs';
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
-const modules = {};
+const modules = new Map();
 function collect(name) {
-  if (name in modules) return;
-  const source = read('public/js/' + name);
-  modules[name] = source;
-  for (const m of source.matchAll(/from ['"]\.\/([\w.-]+\.js)['"]/g)) collect(m[1]);
+  if (modules.has(name)) return;
+  const names = [];
+  const source = read('public/js/' + name)
+    .replace(/^import\s*\{([^}]+)\}\s*from '\.\/([\w.-]+\.js)';/gm, (_, bindings, dependency) => {
+      collect(dependency);
+      return 'const {' + bindings + '} = modules[' + JSON.stringify(dependency) + '];';
+    })
+    .replace(/^export ((?:async )?(?:class|function|const) (\w+))/gm, (_, declaration, id) => {
+      names.push(id);
+      return declaration;
+    })
+    .replace(/^export \{ PhaserApp \};/m, '')
+    .replace("if ('serviceWorker' in navigator)", 'if (false)')
+    .replace("'/js/dsp-worklet.js'", 'workletURL()');
+  if (/^(import|export)\s/m.test(source)) throw new Error('Unsupported module syntax in ' + name);
+  modules.set(name,'modules[' + JSON.stringify(name) + '] = (() => {\n' + source +
+    '\nreturn {' + names.join(',') + '};\n})();');
 }
 collect('app.js');
-collect('dsp-worklet.js');
-modules['app.js'] = modules['app.js'].replace("if ('serviceWorker' in navigator)", "if (false)");
-function boot(sources) {
-  const urls = new Map();
-  function url(name) {
-    if (!urls.has(name)) {
-      const code = sources[name]
-        .replace(/from ['"]\.\/([\w.-]+\.js)['"]/g, (_, dependency) => 'from "' + url(dependency) + '"')
-        .replace("'/js/dsp-worklet.js'", () => JSON.stringify(url('dsp-worklet.js')));
-      urls.set(name, URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
-    }
-    return urls.get(name);
+const js = `(() => {
+  'use strict';
+  const modules = {};
+  let url;
+  function workletURL() {
+    return url || (url = URL.createObjectURL(new Blob([${JSON.stringify(read('public/js/dsp-worklet.js'))}], {type:'text/javascript'})));
   }
-  import(url('app.js')).catch(error => {
-    document.body.prepend('Unable to open Phaser in this browser. ' + error.message);
-  });
-}
-const js = '(' + boot.toString() + ')(' + JSON.stringify(modules).replaceAll('<', '\\u003c') + ')';
+  const notice = document.getElementById('mobileStatus');
+  function report(error) {
+    notice.hidden = false;
+    notice.textContent = 'Phaser 2.0.1 · ' + String(error?.message || error || 'Startup failed').slice(0,180);
+  }
+  window.addEventListener('error', event => report(event.error || event.message));
+  window.addEventListener('unhandledrejection', event => report(event.reason));
+  document.addEventListener('DOMContentLoaded', () => { notice.hidden = true; }, {once:true});
+  ${[...modules.values()].join('\n')}
+})();`.replace(/<\/script/gi, '<\\/script');
 const html = read('index.html')
   .replace(/<link\b[^>]*>/g, '')
   .replace('</head>', () => '<style>' + read('public/css/styles.css') + '</style></head>')
+  .replace('<body>', '<body><div id="mobileStatus" role="status" style="position:sticky;top:0;z-index:99;background:#392b25;color:#fff;padding:10px">Opening Phaser 2.0.1… If this stays here, open the downloaded HTML in a browser with JavaScript enabled.</div>')
   .replace('<script type="module" src="/js/app.js"></script>', () => '<script>' + js + '</script>');
 if (!html.includes(js)) throw new Error('Missing app entry point');
-writeFileSync('Phaser-Wave-2.0.html', html);
+writeFileSync('Phaser-Wave-2.0.1.html', html);

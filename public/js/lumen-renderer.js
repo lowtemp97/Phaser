@@ -44,7 +44,8 @@ export class LumenRenderer {
     this.isRunning = false;
     this.isHidden = typeof document !== 'undefined' ? document.hidden : false;
     this.lastFrameTime = 0;
-    this.frameInterval = 1000 / 60; // Strict 60fps cap
+    this.mobile = Boolean(window.matchMedia?.('(pointer: coarse)').matches);
+    this.frameInterval = 1000 / (this.mobile ? 30 : 60);
     this.phase = 0;
     this.width = 0;
     this.height = 0;
@@ -88,7 +89,9 @@ export class LumenRenderer {
   resize() {
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, this.mobile ? 1.25 : 2);
+    if (this.width === rect.width && this.height === rect.height && this.dpr === dpr) return;
+    this.dpr = dpr;
     this.width = rect.width;
     this.height = rect.height;
     this.canvas.width = Math.round(rect.width * this.dpr);

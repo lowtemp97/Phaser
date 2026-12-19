@@ -488,6 +488,7 @@ class PhaserApp {
     this.midiCaptureOriginMs = null;
     this.activeKeyboardNotes = new Set();
     this.activeMidiNoteStarts = new Map();
+    this.pendingKeys = new Map();
     this.activePadPointers = new Map(); // pointerId -> { padIndex, midi, voiceKey }
     this.activePadIndices = new Set();
     this.activeStepVisual = -1;
@@ -608,17 +609,12 @@ class PhaserApp {
   /* =========================================================
      Single AudioContext Unlock & Attachment
      ========================================================= */
-  async _ensureUnlocked(notify = false) {
-    if (this.engine.isUnlocked) {
-      this._attachSubEngines();
-      this.el.audioUnlockBar.classList.add('is-hidden');
-      if (this.engine.audioCtx && ['suspended', 'interrupted'].includes(this.engine.audioCtx.state)) {
-        await this.engine.audioCtx.resume();
-      }
-      return true;
-    }
+  async _ensureUnlocked(notify = false, capture = false) {
     try {
-      const info = await this.engine.unlockAudio();
+      const ctx = this.engine.audioCtx;
+      if (this.engine.isUnlocked && ctx?.state === 'running' &&
+          this.instruments.initialized && (!capture || this.engine.workletNode)) return true;
+      const info = await this.engine.unlockAudio({ capture });
       this.lumen.setAnalyser(this.engine.analyser);
       this._attachSubEngines();
 
@@ -1408,7 +1404,7 @@ class PhaserApp {
     if (state.unlocked) {
       this.el.audioUnlockBar.classList.add('is-hidden');
     }
-    if (state.interrupted) {
+    if (state.interrupted || state.audioState === 'interrupted' || state.audioState === 'suspended') {
       this.el.audioUnlockBar.classList.remove('is-hidden');
       this.showToast('Audio interrupted by OS — tap Unlock Audio to resume');
     }
@@ -1602,7 +1598,7 @@ class PhaserApp {
   }
 
   async _toggleMonitor() {
-    const ok = await this._ensureUnlocked(false);
+    const ok = await this._ensureUnlocked(false, true);
     if (!ok) return;
     this.monitorEnabled = !this.monitorEnabled;
     this.engine.setMonitorEnabled(this.monitorEnabled);
@@ -1641,7 +1637,7 @@ class PhaserApp {
 
   async _toggleSeedAudition() {
     const run = this.transport.generation;
-    const ok = await this._ensureUnlocked(false);
+    const ok = await this._ensureUnlocked(false, true);
     if (!ok || run !== this.transport.generation || this._activeTake?.seed) return;
     this.seedAuditioning = !this.seedAuditioning;
     this.el.auditionSeedBtn.setAttribute('aria-pressed', String(this.seedAuditioning));
@@ -1980,12 +1976,16 @@ class PhaserApp {
 
     if (active) {
       const run = this.transport.generation;
-      if (!await this._ensureUnlocked(false) || run !== this.transport.generation) return;
+      const press = { padIndex, midi: pad.midi, voiceKey };
+      if (pointerId !== null) this.activePadPointers.set(pointerId, press);
+      const ready = await this._ensureUnlocked(false);
+      if (pointerId !== null && this.activePadPointers.get(pointerId) !== press) return;
+      if (!ready || run !== this.transport.generation) {
+        if (pointerId !== null) this.activePadPointers.delete(pointerId);
+        return;
+      }
       this.activePadIndices.add(padIndex);
       if (btnEl) btnEl.classList.add('is-active');
-      if (pointerId !== null) {
-        this.activePadPointers.set(pointerId, { padIndex, midi: pad.midi, voiceKey });
-      }
 
       if (pad.isDrum) {
         this.instruments.triggerDrum(pad.drumId, velocity);
@@ -2075,7 +2075,12 @@ class PhaserApp {
 
   async _triggerPlayNoteOn(midi, velocity = 98) {
     const run = this.transport.generation;
-    if (!await this._ensureUnlocked(false) || run !== this.transport.generation) return;
+    const press = {};
+    this.pendingKeys.set(midi, press);
+    const ready = await this._ensureUnlocked(false);
+    if (this.pendingKeys.get(midi) !== press) return;
+    this.pendingKeys.delete(midi);
+    if (!ready || run !== this.transport.generation) return;
     this.activeKeyboardNotes.add(midi);
     this.instruments.noteOn(midi, velocity);
     this.lumen.triggerPerformanceBurst(velocity / 127, true);
@@ -2103,6 +2108,7 @@ class PhaserApp {
   }
 
   _triggerPlayNoteOff(midi) {
+    this.pendingKeys.delete(midi);
     if (!this.activeKeyboardNotes.has(midi)) return;
     this.activeKeyboardNotes.delete(midi);
     this.instruments.noteOff(midi);
@@ -2122,6 +2128,7 @@ class PhaserApp {
     this.activeKeyboardNotes.clear();
     this.activePadIndices.clear();
     this.activePadPointers.clear();
+    this.pendingKeys.clear();
     this.instruments.panic();
     this.instruments.setSustain(this.spark.play.sustain);
     this._syncKeyboardKeyHighlights();

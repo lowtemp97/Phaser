@@ -144,3 +144,57 @@ test('future and active source cancellation excludes already ended nodes',()=>{
   assert.deepEqual(stopped,[1,2]);
   assert.equal(engine.sources.size,0);
 });
+
+test('audio playback works without a recording processor, including after a rejected capture', async () => {
+  const engine = new CaptureEngine();
+  let connections = 0;
+  engine.audioCtx = {
+    state: 'running', sampleRate: 48000,
+    createAnalyser: () => ({connect: () => connections++}),
+  };
+  engine.enumerateAudioInputs = noop;
+  await engine.unlockAudio({ capture: false });
+  assert.equal(engine.isUnlocked, true);
+  await assert.rejects(engine.startRecording(), /AudioWorklet/);
+  assert.equal(engine.isRecording, false);
+  engine.audioCtx.audioWorklet = { addModule: async () => { throw Error('blocked'); } };
+  await assert.rejects(engine.startRecording(), /Recording processor blocked/);
+  await engine.unlockAudio({ capture: false });
+  assert.equal(connections, 1);
+  assert.equal(engine.isRecording, false);
+});
+
+test('a short touch ending before audio resumes cannot leave a key or pad ringing', async () => {
+  const {app,notes} = fixture();
+  const gate = Promise.withResolvers();
+  Object.assign(app, {
+    pendingKeys: new Map(), activeKeyboardNotes: new Set(), activePadPointers: new Map(),
+    activePadIndices: new Set(), _ensureUnlocked: () => gate.promise,
+    _getPadDescriptors: () => [{midi:65,isDrum:false}],
+  });
+  app.el.perfPadGrid = {querySelector: () => null};
+  app.instruments.noteOff = noop;
+  const key = app._triggerPlayNoteOn(60);
+  const pad = app._triggerPerformancePad(0,true,96,4);
+  app._triggerPlayNoteOff(60);
+  await app._triggerPerformancePad(0,false,0,4);
+  gate.resolve(true);
+  await Promise.all([key,pad]);
+  assert.equal(notes.length,0);
+  assert.equal(app.activePadPointers.size,0);
+  assert.equal(app.pendingKeys.size,0);
+});
+
+test('rejected mobile resume leaves the app available for another gesture', async () => {
+  const {app} = fixture();
+  const errors = [];
+  delete app._ensureUnlocked;
+  app.showToast = msg => errors.push(msg);
+  app.engine.audioCtx.state = 'suspended';
+  app.engine.unlockAudio = async () => { throw Error('resume denied'); };
+  assert.equal(await app._ensureUnlocked(),false);
+  assert.deepEqual(errors,['resume denied']);
+  app.engine.audioCtx.state = 'running';
+  app.instruments.initialized = true;
+  assert.equal(await app._ensureUnlocked(),true);
+});

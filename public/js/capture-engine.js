@@ -146,10 +146,15 @@ export class CaptureEngine {
   /**
    * Explicit user-gesture unlock required for iOS Safari AudioContext & AudioWorklet.
    */
-  unlockAudio() {
-    // Concurrent gestures must share the same worklet and output graph.
+  async unlockAudio({ capture = true } = {}) {
+    // Playback must work even in file viewers without AudioWorklet.
     if (!this.unlocking) this.unlocking = this._unlockAudio().finally(() => { this.unlocking = null; });
-    return this.unlocking;
+    const info = await this.unlocking;
+    if (capture && !this.workletNode) {
+      if (!this.loadingDSP) this.loadingDSP = this._loadDSP().finally(() => { this.loadingDSP = null; });
+      await this.loadingDSP;
+    }
+    return info;
   }
 
   async _unlockAudio() {
@@ -170,11 +175,33 @@ export class CaptureEngine {
       await this.audioCtx.resume();
     }
 
+    if (!this.analyser) {
+      this.analyser = this.audioCtx.createAnalyser();
+      this.analyser.fftSize = 1024;
+      this.analyser.smoothingTimeConstant = 0.78;
+
+      this.analyser.connect(this.audioCtx.destination);
+      if (navigator.mediaDevices?.addEventListener) {
+        this._onDeviceChangeBound = () => this.enumerateAudioInputs();
+        navigator.mediaDevices.addEventListener('devicechange', this._onDeviceChangeBound);
+      }
+      void this.enumerateAudioInputs();
+    }
+    this.isUnlocked = true;
+    this.onStateChange({ unlocked: true, sampleRate: this.sampleRate });
+    return { sampleRate: this.sampleRate, mimeType: this.preferredMimeType };
+  }
+
+  async _loadDSP() {
     if (!this.workletNode) {
       if (!this.audioCtx.audioWorklet) {
         throw new Error('AudioWorklet requires a secure HTTPS or localhost context.');
       }
-      await this.audioCtx.audioWorklet.addModule('/js/dsp-worklet.js');
+      try {
+        await this.audioCtx.audioWorklet.addModule('/js/dsp-worklet.js');
+      } catch {
+        throw new Error('Recording processor blocked. Open Phaser over HTTPS or localhost. Playback is still available.');
+      }
 
       this.workletNode = new AudioWorkletNode(this.audioCtx, 'phaser-dsp-processor', {
         numberOfInputs: 1,
@@ -182,12 +209,7 @@ export class CaptureEngine {
         outputChannelCount: [2],
       });
 
-      this.analyser = this.audioCtx.createAnalyser();
-      this.analyser.fftSize = 1024;
-      this.analyser.smoothingTimeConstant = 0.78;
-
       this.workletNode.connect(this.analyser);
-      this.analyser.connect(this.audioCtx.destination);
 
       // Keep-alive silent oscillator so Safari keeps AudioWorklet process() running cleanly
       this.silentInputNode = this.audioCtx.createGain();
@@ -199,19 +221,9 @@ export class CaptureEngine {
 
       this.workletNode.port.onmessage = (event) => this._handleWorkletMessage(event.data);
       this.workletNode.port.postMessage({ type: 'set-params', ...this.dspParams });
+      if (this.lastChord) this.workletNode.port.postMessage(this.lastChord);
     }
 
-    this.isUnlocked = true;
-    this.onStateChange({ unlocked: true, sampleRate: this.sampleRate });
-
-    if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
-      navigator.mediaDevices.removeEventListener('devicechange', this._onDeviceChangeBound);
-      this._onDeviceChangeBound = () => this.enumerateAudioInputs();
-      navigator.mediaDevices.addEventListener('devicechange', this._onDeviceChangeBound);
-    }
-
-    await this.enumerateAudioInputs();
-    return { sampleRate: this.sampleRate, mimeType: this.preferredMimeType };
   }
 
   /**
@@ -522,6 +534,7 @@ export class CaptureEngine {
   }
 
   setHarmonizerChord(freqs, rootFreq, pulse = false) {
+    this.lastChord = { type: 'set-chord', freqs, rootFreq, pulse: false };
     if (this.workletNode) {
       this.workletNode.port.postMessage({
         type: 'set-chord',
@@ -843,7 +856,7 @@ export class CaptureEngine {
         : optionsOrOnEnded || {};
     const { excludeIndex = -1, startAt = null, onEnded = () => {} } = opts;
 
-    if (!this.isUnlocked) await this.unlockAudio();
+    if (!this.isUnlocked) await this.unlockAudio({ capture: false });
     this.stopPlayback();
 
     const prepared = opts.prepared ?? this.prepareLayers(layers, excludeIndex);
