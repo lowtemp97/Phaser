@@ -229,8 +229,8 @@ export class InstrumentEngine {
       source: { in: sourceBus, out: sourceBus },
       filter: { in: filterIn, out: filterOut, biquad: filterBiquad },
       drive: { in: driveIn, out: driveOut, shaper: driveShaper, dry: driveDry, wet: driveWet },
-      delay: { in: delayIn, out: delayOut, line: delayLine, fb: delayFb, dry: delayDry, wet: delayWet },
-      space: { in: spaceIn, out: spaceOut, dry: spaceDry, wet: spaceWet },
+      delay: { in: delayIn, out: delayOut, line: delayLine, tone: delayTone, fb: delayFb, dry: delayDry, wet: delayWet },
+      space: { in: spaceIn, out: spaceOut, convolver, dry: spaceDry, wet: spaceWet },
       output: { in: outputIn, out: masterGain, gainNode: masterGain },
     };
   }
@@ -352,6 +352,7 @@ export class InstrumentEngine {
   }
 
   setDelayTempo(bpm) {
+    this.delayBpm = bpm;
     if (!this.graphNodes || !this.audioCtx) return;
     // Dotted eighth echo synced cleanly to shared session BPM
     const dottedEighth = Math.max(0.12, Math.min(0.95, (60 / Math.max(40, Math.min(220, bpm))) * 0.75));
@@ -432,6 +433,7 @@ export class InstrumentEngine {
    */
   noteOn(midi, velocity = 96, { instrumentId = this.currentInstrumentId, voiceKey = null, atTime = null, durationSec = null } = {}) {
     if (!this.initialized || !this.audioCtx || !this.graphNodes) return;
+    this._resumeEffects();
 
     if (instrumentId === 'studio-kit') {
       const drumIdx = this._midiToDrumSlotIndex(midi);
@@ -512,21 +514,45 @@ export class InstrumentEngine {
     return source;
   }
 
-  cancelSources(bpm = 92) {
-    // Includes one-shots, scheduled releases and oscillators yet to start.
+  cancelSources() {
+    // A browser can retire a node between onended and this gesture.
     for (const source of this.sources) {
+      source.onended = null;
       try { source.stop(); } catch { /* already ended */ }
-      source.disconnect();
+      try { source.disconnect(); } catch { /* already disconnected */ }
     }
     this.sources.clear();
-    // Empty echo feedback and convolution tails before the next Spark.
-    if (this.hasPlayed && this.graphNodes) {
-      this.graphNodes.output.out.disconnect();
-      this.graphNodes.delay.fb.disconnect();
-      this._buildGraphAudioNodes();
-      this.applyNoodleGraph(this.noodleGraph);
-      this.setDelayTempo(bpm);
-      this.hasPlayed = false;
+    if (!this.hasPlayed || !this.graphNodes) return;
+    this.hasPlayed = false;
+    // Drop only buffered effects. Keep the dry route and master connected.
+    const { delay, space } = this.graphNodes;
+    try { delay.in.disconnect(delay.line); } catch { /* wet branch detached */ }
+    try { space.in.disconnect(space.convolver); } catch { /* wet branch detached */ }
+    for (const node of [delay.line, delay.fb, space.convolver]) {
+      try { node.disconnect(); } catch { /* already disconnected */ }
+    }
+    this.effectsPaused = true;
+  }
+
+  _resumeEffects() {
+    if (!this.effectsPaused) return;
+    this.effectsPaused = false;
+    const { delay, space } = this.graphNodes;
+    try {
+      const line = this.audioCtx.createDelay(1.2);
+      line.delayTime.value = Math.min(0.95, 45 / (this.delayBpm || 92));
+      const room = this.audioCtx.createConvolver();
+      room.buffer = this.roomImpulse;
+      delay.line = line;
+      space.convolver = room;
+      line.connect(delay.tone);
+      delay.fb.connect(line);
+      delay.in.connect(line);
+      room.connect(space.wet);
+      space.in.connect(room);
+    } catch (error) {
+      // Keep dry playback available if the device cannot allocate another effect.
+      console.warn('Phaser effects unavailable', error);
     }
   }
 
@@ -541,6 +567,7 @@ export class InstrumentEngine {
    */
   triggerDrum(drumId, velocity = 104, atTime = null) {
     if (!this.initialized || !this.audioCtx || !this.graphNodes) return;
+    this._resumeEffects();
     const ctx = this.audioCtx;
     const t = typeof atTime === 'number' && atTime >= ctx.currentTime ? atTime : ctx.currentTime;
     const vel = Math.max(0.1, Math.min(1, velocity / 127));

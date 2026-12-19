@@ -1253,23 +1253,28 @@ class PhaserApp {
 
   _silence() {
     this.pendingPlay = false;
-    this.transport?.stop();
-    this.sequencer.stop();
-    this.forgePreview.stop();
-    this.engine.stopPlayback();
-    this._releaseAllPlayVoices();
-    this.instruments?.cancelSources(this.spark.bpm);
+    // Each lane stops independently. A failed effect must never block PCM drain.
+    const cleanup = (part, stop) => {
+      try { stop(); }
+      catch (error) { this.showToast(`Stop · ${part} · ${error.message}`); }
+    };
+    cleanup('clock', () => this.transport?.stop());
+    cleanup('pattern', () => this.sequencer.stop());
+    cleanup('preview', () => this.forgePreview.stop());
+    cleanup('layers', () => this.engine.stopPlayback());
+    cleanup('keys', () => this._releaseAllPlayVoices());
+    cleanup('instruments', () => this.instruments?.cancelSources());
     if (this.seedAuditioning) {
       this.seedAuditioning = false;
-      this.engine.setSeedTone({ active: false });
+      cleanup('tone', () => this.engine.setSeedTone({ active: false }));
       this.el.auditionSeedBtn.setAttribute('aria-pressed', 'false');
       this.el.auditionSeedBtn.textContent = 'Audition';
     }
     if (this.progPlayingIdx >= 0) {
       this.progPlayingIdx = -1;
-      this._renderProgression();
+      cleanup('chords', () => this._renderProgression());
     }
-    this._syncSharedTransportButton();
+    cleanup('controls', () => this._syncSharedTransportButton());
   }
 
   _stopAll() {

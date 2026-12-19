@@ -198,3 +198,34 @@ test('rejected mobile resume leaves the app available for another gesture', asyn
   app.instruments.initialized = true;
   assert.equal(await app._ensureUnlocked(),true);
 });
+
+test('Stop survives a broken effects graph and still finalizes the take once', async () => {
+  const {app} = fixture();
+  const messages = [];
+  app.showToast = text => messages.push(text);
+  app.instruments.cancelSources = () => { throw Error('disconnected'); };
+  let drains = 0;
+  app._activeTake = {state:'recording'};
+  app.engine.stopRecording = async () => { drains++; return null; };
+  await app._stopAll();
+  assert.equal(drains,1);
+  assert.equal(app._activeTake,null);
+  assert.match(messages[0],/instruments.*disconnected/);
+});
+
+test('Stop while idle and repeated Stop allocate no nodes, even after a disconnect error', () => {
+  const engine = new InstrumentEngine();
+  let count = 0;
+  const broken = {disconnect(){ throw Error('ended'); }};
+  engine.graphNodes = {
+    delay: {line:broken,fb:broken,in:broken}, space:{convolver:broken,in:broken},
+  };
+  engine._buildGraphAudioNodes = () => assert.fail('graph rebuilt');
+  engine.cancelSources();
+  engine._track({...broken,stop(){count++;}});
+  engine._track({disconnect:noop,stop(){count++;}});
+  engine.cancelSources();
+  engine.cancelSources();
+  assert.equal(count,2);
+  assert.equal(engine.sources.size,0);
+});

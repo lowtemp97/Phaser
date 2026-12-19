@@ -931,13 +931,10 @@ export class CaptureEngine {
 
   stopPlayback() {
     for (const entry of this.activeLayerSources) {
-      try {
-        entry.source.stop();
-        entry.source.disconnect();
-        entry.gainNode.disconnect();
-      } catch {
-        // already stopped
-      }
+      entry.source.onended = null;
+      try { entry.source.stop(); } catch { /* already stopped */ }
+      try { entry.source.disconnect(); } catch { /* already disconnected */ }
+      try { entry.gainNode.disconnect(); } catch { /* already disconnected */ }
     }
     this.activeLayerSources = [];
     this.isPlaying = false;
