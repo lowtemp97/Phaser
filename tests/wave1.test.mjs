@@ -141,3 +141,53 @@ test('reject overlapping open, new and record, unlock after read error',async()=
   assert.equal(await pending,false);
   assert.equal(a._sessionTransitionInProgress,false);
 });
+
+function capturePair() {
+  const e=new CaptureEngine(), w=new Processor(), messages=[];
+  e.audioCtx={currentTime:0,sampleRate:48000};
+  e.unlockAudio=noop;
+  e.selectedDeviceId='seed-voice';
+  w.port.postMessage=m=>messages.push(m);
+  e.workletNode={port:{postMessage:data=>w.port.onmessage({data})}};
+  return {e,w,messages};
+}
+test('late tail waits for acknowledgement, ignoring stale PCM and completion',async()=>{
+  const {e,w,messages}=capturePair();
+  await e.startRecording();
+  w.recordStartTime=0;
+  for(let i=0;i<45;i++) w.process([[]],[[new Float32Array(128)]]);
+  const stop=e.stopRecording();
+  await new Promise(resolve=>setTimeout(resolve,90));
+  for(const m of messages) e._handleWorkletMessage({...m,takeId:0});
+  for(const m of messages) e._handleWorkletMessage(m);
+  const result=await stop;
+  assert.equal(result.pcmFloat32.length,45*128);
+  assert.equal(result.dryPcmFloat32.length,45*128);
+  assert.equal(result.seedUsed,true);
+  assert.ok(buildSessionManifest({seedUsed:result.seedUsed,seedMode:result.seedMode}).provenance.optionalSeedUsed);
+});
+test('missing PCM tail rejects completion and leaves engine ready for retry',async()=>{
+  const {e,w,messages}=capturePair();
+  await e.startRecording();
+  w.recordStartTime=0;
+  w.process([[]],[[new Float32Array(128)]]);
+  const stop=e.stopRecording();
+  e._handleWorkletMessage(messages.at(-1));
+  await assert.rejects(stop,/Incomplete audio/);
+  await e.startRecording();
+  assert.equal(e.isRecording,true);
+  e.abortRecording();
+});
+test('cancel resolves count-in without leaving scheduled clicks connected',async()=>{
+  const e=new CaptureEngine();
+  let disconnected=0;
+  e.unlockAudio=noop;
+  e.audioCtx={currentTime:0,createOscillator:()=>({frequency:{setValueAtTime:noop},
+    start:noop,stop:noop,connect:noop,disconnect:()=>disconnected++}),
+    createGain:()=>({connect:noop,gain:{setValueAtTime:noop,exponentialRampToValueAtTime:noop}})};
+  const done=e.playCountIn(120);
+  await Promise.resolve();
+  e.cancelCountIn();
+  assert.equal(await done,false);
+  assert.equal(disconnected,4);
+});

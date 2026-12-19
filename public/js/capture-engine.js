@@ -107,6 +107,8 @@ export class CaptureEngine {
     this.dryPcmChunks = [];
     this.totalDryPcmSamples = 0;
     this.recordStartMs = 0;
+    this.takeSequence = 0;
+    this.countInSequence = 0;
 
     // Hummed melody YIN note extractor during recording
     this.capturedNotes = [];
@@ -539,14 +541,18 @@ export class CaptureEngine {
    * Plays a clean acoustic woodblock count-in click (4 beats) before overdubbing.
    */
   async playCountIn(bpm = 92, onBeat = () => {}) {
-    await this.unlockAudio();
     this.cancelCountIn();
+    const generation = this.countInSequence;
+    await this.unlockAudio();
+    if (generation !== this.countInSequence) return false;
     this.isCountingIn = true;
 
     const beatSec = 60 / Math.max(40, Math.min(220, bpm));
     const now = this.audioCtx.currentTime + 0.04;
 
     return new Promise((resolve) => {
+      this.resolveCountIn = resolve;
+      this.countInClicks = [];
       for (let b = 0; b < 4; b++) {
         const t = now + b * beatSec;
         const osc = this.audioCtx.createOscillator();
@@ -558,6 +564,7 @@ export class CaptureEngine {
         gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.065);
         osc.connect(gain);
         gain.connect(this.audioCtx.destination);
+        this.countInClicks.push(osc);
         osc.start(t);
         osc.stop(t + 0.075);
 
@@ -572,6 +579,8 @@ export class CaptureEngine {
       const endTimer = setTimeout(() => {
         const completed = this.isCountingIn;
         this.isCountingIn = false;
+        this.resolveCountIn = null;
+        this.countInClicks = [];
         resolve(completed);
       }, endDelayMs);
       this.countInTimers.push(endTimer);
@@ -579,6 +588,11 @@ export class CaptureEngine {
   }
 
   cancelCountIn() {
+    this.countInSequence++;
+    this.resolveCountIn?.(false);
+    this.resolveCountIn = null;
+    for (const click of this.countInClicks || []) click.disconnect();
+    this.countInClicks = [];
     this.isCountingIn = false;
     for (const id of this.countInTimers) clearTimeout(id);
     this.countInTimers = [];
@@ -612,6 +626,9 @@ export class CaptureEngine {
     const syncLeadSec = 0.045;
     const syncStartAt = this.audioCtx.currentTime + syncLeadSec;
     this.recordStartMs = performance.now() + syncLeadSec * 1000;
+    this.activeTakeId = ++this.takeSequence;
+    this.expectedChunk = 0;
+    this.invalidChunk = false;
     this.isRecording = true;
 
     // Play back unmuted backing layers scheduled to exact sample zero when overdubbing
@@ -633,7 +650,7 @@ export class CaptureEngine {
 
     if (!this.isRecording) throw new Error('Recording interrupted');
     this.workletNode.port.postMessage({
-      type: 'set-recording',
+      type: 'set-recording', takeId: this.activeTakeId,
       active: true,
       startTime: syncStartAt,
       useSeedSource: this._autoSeedDuringRec,
@@ -660,7 +677,8 @@ export class CaptureEngine {
   abortRecording() {
     this.isRecording = false;
     this.stopPlayback();
-    this.workletNode?.port.postMessage({ type: 'set-recording', active: false });
+    this.workletNode?.port.postMessage({ type: 'set-recording', active: false, takeId: this.activeTakeId });
+    this.activeTakeId = null;
     if (this._autoSeedDuringRec) this.setSeedTone({ active: false });
     this._autoSeedDuringRec = false;
     if (this.mediaRecorder?.state === 'recording') this.mediaRecorder.stop();
@@ -680,7 +698,15 @@ export class CaptureEngine {
     this.isRecording = false;
     this.stopPlayback();
 
-    this.workletNode.port.postMessage({ type: 'set-recording', active: false });
+    // The final message follows every PCM chunk on this port. Timeout is failure only.
+    const drained = new Promise(resolve => {
+      const timer = setTimeout(() => resolve(false), 3000);
+      this.finishDrain = valid => {
+        clearTimeout(timer);
+        resolve(valid);
+      };
+    });
+    this.workletNode.port.postMessage({ type: 'set-recording', active: false, takeId: this.activeTakeId });
     if (this._autoSeedDuringRec) {
       this.setSeedTone({ active: false });
       this._autoSeedDuringRec = false;
@@ -712,7 +738,13 @@ export class CaptureEngine {
     }
     this.mediaRecorder = null;
 
-    await new Promise((r) => setTimeout(r, 65));
+    const complete = await drained;
+    this.finishDrain = null;
+    this.activeTakeId = null;
+    if (!complete) {
+      this.onStateChange({ recording: false });
+      throw new Error('Incomplete audio transfer. Previous layer preserved.');
+    }
     this._closeActiveNote(performance.now() - this.recordStartMs);
 
     const rawMerged = new Float32Array(this.totalPcmSamples);
@@ -881,7 +913,18 @@ export class CaptureEngine {
   _handleWorkletMessage(msg) {
     if (!msg || typeof msg !== 'object') return;
 
-    if (msg.type === 'pcm-chunk' && msg.samples) {
+    if (msg.type === 'pcm-chunk' || msg.type === 'record-complete') {
+      if (this.activeTakeId == null || msg.takeId !== this.activeTakeId) return;
+      if (msg.type === 'record-complete') {
+        this.finishDrain?.(!this.invalidChunk && msg.chunks === this.expectedChunk &&
+          msg.frames === this.totalPcmSamples && msg.frames === this.totalDryPcmSamples);
+        return;
+      }
+      if (msg.sequence !== this.expectedChunk++ || !msg.samples ||
+          msg.samples.length !== msg.drySamples?.length) {
+        this.invalidChunk = true;
+        return;
+      }
       if (msg.harmonizerApplied) this.usedHarmony = true;
       const chunk = msg.samples instanceof Float32Array ? msg.samples : new Float32Array(msg.samples);
       this.pcmChunks.push(chunk);

@@ -1429,6 +1429,8 @@ class PhaserApp {
         } else {
           this.showToast('No audio samples captured — check microphone input and try again.');
         }
+      } catch (error) {
+        this.showToast(error.message || 'Unable to finish recording');
       } finally {
         if (current === this._activeTake) this._activeTake = null;
       }
@@ -1475,7 +1477,7 @@ class PhaserApp {
       });
       if (this._activeTake !== take) return;
       take.state = 'recording';
-      this.recStartEpoch = performance.now();
+      this.recStartEpoch = this.engine.recordStartMs;
       this.recTimer = setInterval(() => {
         const elapsed = performance.now() - this.recStartEpoch;
         this.el.recordTimecode.textContent = formatTimecode(elapsed);

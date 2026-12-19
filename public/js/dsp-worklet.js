@@ -133,6 +133,9 @@ class PhaserDspProcessor extends AudioWorkletProcessor {
           const active = Boolean(msg.active);
           if (active) {
             this.pcmWriteIdx = 0;
+            this.takeId = msg.takeId;
+            this.frameCount = 0;
+            this.chunkCount = 0;
             this.seedSource = msg.useSeedSource === true;
             this.usedHarmony = false;
             const nowTime = typeof currentTime === 'number' ? currentTime : 0;
@@ -146,6 +149,7 @@ class PhaserDspProcessor extends AudioWorkletProcessor {
               this.isRecording = true;
             }
           } else {
+            if (msg.takeId !== this.takeId) break;
             this.recordArmed = false;
             this.isRecording = false;
             this.seedSource = false;
@@ -153,11 +157,16 @@ class PhaserDspProcessor extends AudioWorkletProcessor {
               const wetTail = this.pcmBuffer.slice(0, this.pcmWriteIdx);
               const dryTail = this.dryPcmBuffer.slice(0, this.pcmWriteIdx);
               this.port.postMessage(
-                { type: 'pcm-chunk', harmonizerApplied: this.usedHarmony, samples: wetTail, drySamples: dryTail },
+                { type: 'pcm-chunk', takeId: this.takeId, sequence: this.chunkCount++, harmonizerApplied: this.usedHarmony, samples: wetTail, drySamples: dryTail },
                 [wetTail.buffer, dryTail.buffer]
               );
               this.pcmWriteIdx = 0;
             }
+            this.port.postMessage({
+              type: 'record-complete', takeId: this.takeId,
+              frames: this.frameCount, chunks: this.chunkCount,
+            });
+            this.takeId = null;
           }
           break;
         }
@@ -510,6 +519,7 @@ class PhaserDspProcessor extends AudioWorkletProcessor {
       // Stream parallel lossless Wet + Dry PCM samples to active recording layer
       if (this.isRecording) {
         if (this.harmonizerEnabled) this.usedHarmony = true;
+        this.frameCount++;
         const wIdx = this.pcmWriteIdx++;
         this.pcmBuffer[wIdx] = this.recordProcessedSignal ? renderedMono : dryInput;
         this.dryPcmBuffer[wIdx] = dryInput;
@@ -517,7 +527,7 @@ class PhaserDspProcessor extends AudioWorkletProcessor {
           const wetCopy = new Float32Array(this.pcmBuffer);
           const dryCopy = new Float32Array(this.dryPcmBuffer);
           this.port.postMessage(
-            { type: 'pcm-chunk', harmonizerApplied: this.usedHarmony, samples: wetCopy, drySamples: dryCopy },
+            { type: 'pcm-chunk', takeId: this.takeId, sequence: this.chunkCount++, harmonizerApplied: this.usedHarmony, samples: wetCopy, drySamples: dryCopy },
             [wetCopy.buffer, dryCopy.buffer]
           );
           this.pcmWriteIdx = 0;
