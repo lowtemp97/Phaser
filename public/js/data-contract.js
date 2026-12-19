@@ -301,7 +301,7 @@ export function buildSessionManifest(spark) {
       aiOverwritePermitted: false,
       optionalSeedUsed: Boolean(spark.seedUsed),
       seedMetadata: spark.seedUsed
-        ? SEED_PROVENANCE_CATALOG[spark.seedMode] || SEED_PROVENANCE_CATALOG.pure
+        ? SEED_PROVENANCE_CATALOG[spark.recordedSeedMode || spark.seedMode] || SEED_PROVENANCE_CATALOG.pure
         : null,
     },
     dawPackageArtifacts: [
@@ -735,12 +735,12 @@ export class PhaserStore {
 
   async saveSpark(record) {
     const db = await this.open();
-    if (!db) return record;
+    if (!db) throw new Error('IndexedDB unavailable');
     return new Promise((resolve, reject) => {
       const tx = db.transaction(this.storeName, 'readwrite');
       tx.objectStore(this.storeName).put(record);
       tx.oncomplete = () => resolve(record);
-      tx.onerror = () => reject(tx.error);
+      tx.onerror = tx.onabort = () => reject(tx.error || new Error('Transaction failed'));
     });
   }
 

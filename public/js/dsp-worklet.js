@@ -88,6 +88,7 @@ class PhaserDspProcessor extends AudioWorkletProcessor {
 
     // Optional procedural seed / vocal-hum reference signal (CC0-1.0)
     this.seedActive = false;
+    this.seedSource = false;
     this.seedMode = 'pure';
     this.seedPhase = 0.0;
     this.seedHumTime = 0.0;
@@ -123,6 +124,7 @@ class PhaserDspProcessor extends AudioWorkletProcessor {
           if (typeof msg.monitorEnabled === 'boolean') this.monitorEnabled = msg.monitorEnabled;
           break;
         case 'set-seed':
+          if (this.seedSource) break; // The active take owns its generator.
           if (typeof msg.active === 'boolean') this.seedActive = msg.active;
           if (typeof msg.mode === 'string') this.seedMode = msg.mode;
           if (typeof msg.freq === 'number') this.seedFreq = Math.max(82, Math.min(880, msg.freq));
@@ -131,6 +133,8 @@ class PhaserDspProcessor extends AudioWorkletProcessor {
           const active = Boolean(msg.active);
           if (active) {
             this.pcmWriteIdx = 0;
+            this.seedSource = msg.useSeedSource === true;
+            this.usedHarmony = false;
             const nowTime = typeof currentTime === 'number' ? currentTime : 0;
             if (typeof msg.startTime === 'number' && msg.startTime > nowTime) {
               this.recordStartTime = msg.startTime;
@@ -144,11 +148,12 @@ class PhaserDspProcessor extends AudioWorkletProcessor {
           } else {
             this.recordArmed = false;
             this.isRecording = false;
+            this.seedSource = false;
             if (this.pcmWriteIdx > 0) {
               const wetTail = this.pcmBuffer.slice(0, this.pcmWriteIdx);
               const dryTail = this.dryPcmBuffer.slice(0, this.pcmWriteIdx);
               this.port.postMessage(
-                { type: 'pcm-chunk', samples: wetTail, drySamples: dryTail },
+                { type: 'pcm-chunk', harmonizerApplied: this.usedHarmony, samples: wetTail, drySamples: dryTail },
                 [wetTail.buffer, dryTail.buffer]
               );
               this.pcmWriteIdx = 0;
@@ -378,7 +383,8 @@ class PhaserDspProcessor extends AudioWorkletProcessor {
     for (let i = 0; i < frameCount; i++) {
       const micSample = inChan ? inChan[i] : 0.0;
       const seedSample = this.generateSeedSample(twoPiOverSr);
-      const dryInput = micSample + seedSample;
+      const dryInput = this.seedSource ? seedSample : micSample;
+      const audition = this.seedSource ? 0 : seedSample;
 
       // Zero-crossing counter for next-block sibilant detection
       if ((dryInput >= 0 && this.prevDrySample < 0) || (dryInput < 0 && this.prevDrySample >= 0)) {
@@ -491,8 +497,8 @@ class PhaserDspProcessor extends AudioWorkletProcessor {
       const dryMix = this.harmonizerEnabled ? 1 - this.harmonyMix * 0.38 * this.voicedGate : 1.0;
       const wetMix = this.harmonizerEnabled ? this.harmonyMix * 0.92 : 0.0;
 
-      const renderedL = Math.tanh((dryInput * dryMix + wetL * wetMix) * 0.95);
-      const renderedR = Math.tanh((dryInput * dryMix + wetR * wetMix) * 0.95);
+      const renderedL = this.harmonizerEnabled ? Math.tanh((dryInput * dryMix + wetL * wetMix) * 0.95) : dryInput;
+      const renderedR = this.harmonizerEnabled ? Math.tanh((dryInput * dryMix + wetR * wetMix) * 0.95) : dryInput;
       const renderedMono = (renderedL + renderedR) * 0.5;
 
       // Sample-accurate scheduled recording arm trigger (0 ms MessagePort sync jitter)
@@ -503,6 +509,7 @@ class PhaserDspProcessor extends AudioWorkletProcessor {
 
       // Stream parallel lossless Wet + Dry PCM samples to active recording layer
       if (this.isRecording) {
+        if (this.harmonizerEnabled) this.usedHarmony = true;
         const wIdx = this.pcmWriteIdx++;
         this.pcmBuffer[wIdx] = this.recordProcessedSignal ? renderedMono : dryInput;
         this.dryPcmBuffer[wIdx] = dryInput;
@@ -510,7 +517,7 @@ class PhaserDspProcessor extends AudioWorkletProcessor {
           const wetCopy = new Float32Array(this.pcmBuffer);
           const dryCopy = new Float32Array(this.dryPcmBuffer);
           this.port.postMessage(
-            { type: 'pcm-chunk', samples: wetCopy, drySamples: dryCopy },
+            { type: 'pcm-chunk', harmonizerApplied: this.usedHarmony, samples: wetCopy, drySamples: dryCopy },
             [wetCopy.buffer, dryCopy.buffer]
           );
           this.pcmWriteIdx = 0;
@@ -520,15 +527,11 @@ class PhaserDspProcessor extends AudioWorkletProcessor {
       // Output bus (live mic routed only if monitor enabled; seed & chord pad pulses always audible)
       let outL = 0.0;
       let outR = 0.0;
-      if (this.monitorEnabled) {
-        outL = Math.tanh(renderedL + padSig * 0.7);
-        outR = Math.tanh(renderedR + padSig * 0.7);
+      if (this.monitorEnabled || this.seedSource) {
+        outL = Math.tanh(renderedL + audition + padSig * 0.7);
+        outR = Math.tanh(renderedR + audition + padSig * 0.7);
       } else {
-        const nonMicDry = seedSample * dryMix;
-        const seedWetL = this.seedActive ? wetL * wetMix : 0.0;
-        const seedWetR = this.seedActive ? wetR * wetMix : 0.0;
-        outL = Math.tanh(nonMicDry + seedWetL + padSig * 0.75);
-        outR = Math.tanh(nonMicDry + seedWetR + padSig * 0.75);
+        outL = outR = Math.tanh(audition + padSig * 0.75);
       }
 
       if (outLeft) outLeft[i] = outL;

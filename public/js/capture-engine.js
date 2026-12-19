@@ -439,9 +439,7 @@ export class CaptureEngine {
     }
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      this.selectedDeviceId = 'seed-voice';
-      this.selectedDeviceLabel = 'Internal Vocal Reference (Mic Unavailable)';
-      throw new Error('Microphone capture is unavailable; switched to Internal Vocal Reference.');
+      throw new Error('Microphone unavailable. Reconnect and retry.');
     }
 
     const audioConstraints = {
@@ -467,6 +465,14 @@ export class CaptureEngine {
     if (track && track.label) {
       this.selectedDeviceLabel = track.label;
     }
+    this.inputTrack = track;
+    this.trackEnded = () => {
+      if (this.inputTrack !== track) return;
+      this._disconnectMic();
+      if (this.isRecording && !this._autoSeedDuringRec) this.abortRecording();
+      this.onError('Microphone disconnected. Existing layer preserved.');
+    };
+    track?.addEventListener('ended', this.trackEnded);
 
     await this.enumerateAudioInputs();
 
@@ -478,6 +484,8 @@ export class CaptureEngine {
   }
 
   _disconnectMic() {
+    this.inputTrack?.removeEventListener('ended', this.trackEnded);
+    this.inputTrack = null;
     if (this.sourceNode) {
       try {
         this.sourceNode.disconnect();
@@ -579,23 +587,17 @@ export class CaptureEngine {
   /**
    * Starts lossless PCM recording via AudioWorklet, optionally playing back backing overdub layers in sync.
    */
-  async startRecording({ backingLayers = [], playbackLayers = null, armedIndex = 0 } = {}) {
+  async startRecording({ backingLayers = [], playbackLayers = null, armedIndex = 0, seedMode = 'choir-hum' } = {}) {
     await this.unlockAudio();
 
-    this._autoSeedDuringRec = false;
-    if (this.selectedDeviceId !== 'seed-voice' && !this.mediaStream) {
-      try {
-        await this.connectInputDevice(this.selectedDeviceId);
-      } catch {
-        this.selectedDeviceId = 'seed-voice';
-        this.selectedDeviceLabel = 'Internal Vocal Reference (Mic Fallback)';
-        this.setSeedTone({ active: true, mode: 'choir-hum' });
-        this._autoSeedDuringRec = true;
-        this.onError('Mic permission unavailable — recording Internal Vocal Hum Reference instead.');
-      }
-    } else if (this.selectedDeviceId === 'seed-voice') {
-      this.setSeedTone({ active: true, mode: 'choir-hum' });
-      this._autoSeedDuringRec = true;
+    this._autoSeedDuringRec = this.selectedDeviceId === 'seed-voice';
+    this.takeSeedMode = seedMode;
+    this.usedHarmony = false;
+    if (this._autoSeedDuringRec) {
+      this.setSeedTone({ active: true, mode: seedMode });
+    } else {
+      if (this.inputTrack?.readyState !== 'live') await this.connectInputDevice(this.selectedDeviceId);
+      if (this.inputTrack?.readyState !== 'live') throw new Error('No live microphone. Retry recording.');
     }
 
     this.pcmChunks = [];
@@ -629,13 +631,15 @@ export class CaptureEngine {
       });
     }
 
+    if (!this.isRecording) throw new Error('Recording interrupted');
     this.workletNode.port.postMessage({
       type: 'set-recording',
       active: true,
       startTime: syncStartAt,
+      useSeedSource: this._autoSeedDuringRec,
     });
 
-    if (this.mediaStream && typeof MediaRecorder !== 'undefined' && this.preferredMimeType !== 'audio/wav') {
+    if (!this._autoSeedDuringRec && this.mediaStream && typeof MediaRecorder !== 'undefined' && this.preferredMimeType !== 'audio/wav') {
       try {
         this.mediaRecorder = new MediaRecorder(this.mediaStream, {
           mimeType: this.preferredMimeType,
@@ -653,12 +657,26 @@ export class CaptureEngine {
     return { recordStartMs: this.recordStartMs, syncStartAt };
   }
 
+  abortRecording() {
+    this.isRecording = false;
+    this.stopPlayback();
+    this.workletNode?.port.postMessage({ type: 'set-recording', active: false });
+    if (this._autoSeedDuringRec) this.setSeedTone({ active: false });
+    this._autoSeedDuringRec = false;
+    if (this.mediaRecorder?.state === 'recording') this.mediaRecorder.stop();
+    this.mediaRecorder = null;
+    this.pcmChunks = [];
+    this.dryPcmChunks = [];
+    this.onStateChange({ recording: false, captureAborted: true });
+  }
+
   /**
    * Stops recording, trims optional overdub latency offset, and returns contiguous lossless Float32 PCM.
    */
   async stopRecording({ overdubOffsetMs = 0, isOverdub = false } = {}) {
     this.cancelCountIn();
     if (!this.isRecording) return null;
+    const seedUsed = this._autoSeedDuringRec;
     this.isRecording = false;
     this.stopPlayback();
 
@@ -748,6 +766,9 @@ export class CaptureEngine {
       dryPcmFloat32: mergedDryPcm,
       sampleRate: this.sampleRate,
       channels: 1,
+      seedUsed,
+      seedMode: this.takeSeedMode,
+      harmonizerApplied: this.usedHarmony,
       durationMs,
       offsetCompensatedMs: appliedOffsetMs,
       compressedBlob,
@@ -861,6 +882,7 @@ export class CaptureEngine {
     if (!msg || typeof msg !== 'object') return;
 
     if (msg.type === 'pcm-chunk' && msg.samples) {
+      if (msg.harmonizerApplied) this.usedHarmony = true;
       const chunk = msg.samples instanceof Float32Array ? msg.samples : new Float32Array(msg.samples);
       this.pcmChunks.push(chunk);
       this.totalPcmSamples += chunk.length;

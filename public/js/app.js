@@ -473,6 +473,11 @@ class PhaserApp {
     this.recTimer = null;
     this.recStartEpoch = 0;
     this.autoSaveTimer = null;
+    this._activeTake = null;
+    this._takeSeq = 0;
+    this._saveChain = Promise.resolve();
+    this._sessionTransitionInProgress = false;
+    this._resetRevisions();
     this.pendingConfirmKey = null;
     this.pendingConfirmTimer = null;
     this.cachedVaultSparks = [];
@@ -837,6 +842,11 @@ class PhaserApp {
     this.el.monitorToggleBtn.addEventListener('click', () => this._toggleMonitor());
 
     this.el.audioInputSelect.addEventListener('change', async () => {
+      if (this._isCaptureLocked() || this._inputChanging) {
+        this.el.audioInputSelect.value = this.engine.selectedDeviceId;
+        return;
+      }
+      this._inputChanging = true;
       const val = this.el.audioInputSelect.value;
       const label = this.el.audioInputSelect.selectedOptions[0]?.textContent || 'Audio Input';
       try {
@@ -847,7 +857,7 @@ class PhaserApp {
       } catch (err) {
         this.showToast(err.message);
         this.el.audioInputSelect.value = this.engine.selectedDeviceId;
-      }
+      } finally { this._inputChanging = false; }
     });
 
     this.el.bitDepthSelect.addEventListener('change', () => {
@@ -886,6 +896,10 @@ class PhaserApp {
       this._updateContractInspector();
     });
     this.el.seedModeSelect.addEventListener('change', () => {
+      if (this._activeTake?.seed) {
+        this.el.seedModeSelect.value = this.spark.seedMode;
+        return;
+      }
       this.spark.seedMode = this.el.seedModeSelect.value;
       if (this.seedAuditioning) {
         this.engine.setSeedTone({ active: true, mode: this.spark.seedMode, freq: this.spark.activeChord.rootFreq });
@@ -909,7 +923,7 @@ class PhaserApp {
       const tc = this.el.recordTimecode.textContent || '00:00.0';
       this._insertTextIntoLyrics(`\n[${tc}] `);
     });
-    this.el.captureQuickSaveBtn.addEventListener('click', () => this._persistCurrentSpark(true));
+    this.el.captureQuickSaveBtn.addEventListener('click', () => this._persistCurrentSpark(true).catch(() => {}));
 
     // Play Workspace: Quick Tone, Hold, Panic
     this.el.playSustainBtn.addEventListener('click', () => {
@@ -1168,7 +1182,7 @@ class PhaserApp {
     });
 
     // Sparks Vault & Export
-    this.el.saveCurrentSparkBtn.addEventListener('click', () => this._persistCurrentSpark(true));
+    this.el.saveCurrentSparkBtn.addEventListener('click', () => this._persistCurrentSpark(true).catch(() => {}));
     this.el.sparksSearchInput.addEventListener('input', () => this._renderVaultList());
     this.el.topExportBtn.addEventListener('click', () => this._exportDawZip());
     this.el.exportZipBtn.addEventListener('click', () => this._exportDawZip());
@@ -1303,6 +1317,10 @@ class PhaserApp {
       this.el.audioUnlockBar.classList.remove('is-hidden');
       this.showToast('Audio interrupted by OS — tap Unlock Audio to resume');
     }
+    if (state.captureAborted) {
+      clearInterval(this.recTimer);
+      this._activeTake = null;
+    }
     if (typeof state.recording === 'boolean') {
       this.lumen.setRecording(state.recording);
       this.el.lumenStage.classList.toggle('is-recording', state.recording);
@@ -1349,17 +1367,22 @@ class PhaserApp {
     }
   }
 
+  _isCaptureLocked() {
+    return Boolean(this._activeTake || this._inputChanging || this.engine.isRecording || this.engine.isCountingIn);
+  }
+
   async _toggleRecording() {
-    if (this.engine.isCountingIn) {
+    const current = this._activeTake;
+    if (current?.state === 'counting') {
+      this._activeTake = null;
       this.engine.cancelCountIn();
       this.el.recordBtnLabel.textContent = `Rec Layer ${this.armedLayerIndex + 1}`;
       this.showToast('Count-in cancelled');
       return;
     }
 
-    if (this.engine.isRecording) {
-      if (this._stoppingRecording) return;
-      this._stoppingRecording = true;
+    if (current?.state === 'recording') {
+      current.state = 'finalizing';
       clearInterval(this.recTimer);
       this.recTimer = null;
       this._flushOpenMidiNotes();
@@ -1368,20 +1391,27 @@ class PhaserApp {
           overdubOffsetMs: this._activeOverdubOffsetMs || 0,
           isOverdub: Boolean(this._activeRecordingIsOverdub),
         });
+        if (current !== this._activeTake || this.spark.id !== current.sparkId) return;
         const pcm = result && (result.pcmFloat32 || result.pcmData);
         const dryPcm = result && (result.dryPcmFloat32 || result.dryPcmData);
         if (pcm && pcm.length > 0) {
-          const layer = this.spark.layers[this.armedLayerIndex];
+          const layer = this.spark.layers[current.layerIndex];
           layer.pcmFloat32 = pcm;
           layer.dryPcmFloat32 = dryPcm || null;
           layer.sampleRate = result.sampleRate;
           layer.bitDepth = this.spark.audio.bitDepth;
           layer.durationMs = result.durationMs;
-          layer.harmonizerApplied = Boolean(this.spark.harmonizer.enabled);
+          layer.harmonizerApplied = Boolean(result.harmonizerApplied);
+          if (result.seedUsed) {
+            this.spark.seedUsed = true;
+            this.spark.recordedSeedMode = result.seedMode;
+          }
+          this.spark.audio.inputDeviceLabel = result.inputDeviceLabel;
+          this._sparkRevision++;
           layer.offsetCompensatedMs = result.offsetCompensatedMs || 0;
           layer.peaks = computePeakEnvelope(pcm, 24);
 
-          if (this.armedLayerIndex === 0 || (result.hummedNotes && result.hummedNotes.length > this.spark.hummedNotes.length)) {
+          if (current.layerIndex === 0 || (result.hummedNotes && result.hummedNotes.length > this.spark.hummedNotes.length)) {
             this.spark.hummedNotes = result.hummedNotes || [];
           }
           this.spark.audio.durationMs = this.spark.layers.reduce((m, l) => Math.max(m, l.durationMs || 0), 0);
@@ -1393,55 +1423,68 @@ class PhaserApp {
           this._updateMemoryBudget();
           this._updateForgeSessionHint();
           this._updateContractInspector();
-          await this._persistCurrentSpark(false);
+          if (!await this._persistCurrentSpark(false).catch(() => false)) return;
           const drySuffix = layer.harmonizerApplied && layer.dryPcmFloat32 ? ' + dry safety stem' : '';
-          this.showToast(`Captured Layer ${this.armedLayerIndex + 1} (${formatTimecode(result.durationMs)}${drySuffix})`);
+          this.showToast(`Captured Layer ${current.layerIndex + 1} (${formatTimecode(result.durationMs)}${drySuffix})`);
         } else {
           this.showToast('No audio samples captured — check microphone input and try again.');
         }
       } finally {
-        this._stoppingRecording = false;
+        if (current === this._activeTake) this._activeTake = null;
       }
       return;
     }
 
-    const ok = await this._ensureUnlocked(false);
-    if (!ok) return;
-
-    // Stop Forge preview & active mix playback before mic capture so nothing bleeds unintentionally
-    this.forgePreview.stop();
-    if (this.engine.isPlaying) {
-      this.engine.stopPlayback();
-      this.el.playTakeLabel.textContent = 'Play Mix';
-      this._syncSharedTransportButton();
-    }
-
-    if (this.countInEnabled) {
-      const completed = await this.engine.playCountIn(this.spark.bpm, (beat) => {
-        this.lumen.triggerCountInBeat(beat);
-        this.el.recordBtnLabel.textContent = `Count ${beat}...`;
-      });
-      if (!completed) return;
-    }
-
-    const otherPopulated = this.spark.layers.filter(
-      (l, idx) => idx !== this.armedLayerIndex && l.pcmFloat32 && l.pcmFloat32.length > 0
-    );
-    this._activeRecordingIsOverdub = otherPopulated.length > 0;
-    this._activeOverdubOffsetMs = this._activeRecordingIsOverdub ? this.spark.overdubOffsetMs : 0;
-
+    if (this._sessionTransitionInProgress || this._isCaptureLocked()) return;
+    const take = {
+      id: ++this._takeSeq, sparkId: this.spark.id, layerIndex: this.armedLayerIndex,
+      state: 'preparing', seed: this.engine.selectedDeviceId === 'seed-voice',
+    };
+    this._activeTake = take;
     try {
+      const ok = await this._ensureUnlocked(false);
+      if (!ok) return;
+
+      // Stop Forge preview & active mix playback before mic capture so nothing bleeds unintentionally
+      this.forgePreview.stop();
+      if (this.engine.isPlaying) {
+        this.engine.stopPlayback();
+        this.el.playTakeLabel.textContent = 'Play Mix';
+        this._syncSharedTransportButton();
+      }
+
+      if (this.countInEnabled) {
+        take.state = 'counting';
+        const completed = await this.engine.playCountIn(this.spark.bpm, (beat) => {
+          this.lumen.triggerCountInBeat(beat);
+          this.el.recordBtnLabel.textContent = `Count ${beat}...`;
+        });
+        if (!completed || this._activeTake !== take) return;
+      }
+
+      const otherPopulated = this.spark.layers.filter(
+        (l, idx) => idx !== take.layerIndex && l.pcmFloat32 && l.pcmFloat32.length > 0
+      );
+      this._activeRecordingIsOverdub = otherPopulated.length > 0;
+      this._activeOverdubOffsetMs = this._activeRecordingIsOverdub ? this.spark.overdubOffsetMs : 0;
+
+      take.state = 'starting';
       await this.engine.startRecording({
         backingLayers: this.spark.layers,
-        armedIndex: this.armedLayerIndex,
+        armedIndex: take.layerIndex, seedMode: this.spark.seedMode,
       });
+      if (this._activeTake !== take) return;
+      take.state = 'recording';
       this.recStartEpoch = performance.now();
       this.recTimer = setInterval(() => {
         const elapsed = performance.now() - this.recStartEpoch;
         this.el.recordTimecode.textContent = formatTimecode(elapsed);
       }, 100);
     } catch (err) {
+      if (this._activeTake === take && this.engine.isRecording) this.engine.abortRecording();
       this.showToast(err.message || 'Recording failed to start.');
+    } finally {
+      if (this._activeTake === take && take.state !== 'recording') this._activeTake = null;
     }
   }
 
@@ -1482,7 +1525,7 @@ class PhaserApp {
     this.el.monitorBtnLabel.textContent = this.monitorEnabled ? 'Monitor On' : 'Monitor Off';
   }
 
-  _setHarmonizerEnabled(enabled) {
+  _setHarmonizerEnabled(enabled, save = true) {
     this.spark.harmonizer.enabled = Boolean(enabled);
     this.el.harmOnBtn.classList.toggle('is-active', enabled);
     this.el.harmOffBtn.classList.toggle('is-active', !enabled);
@@ -1490,7 +1533,7 @@ class PhaserApp {
     this.lumen.setHarmonizerEnabled(enabled);
     this.engine.setDspParams({ harmonizerEnabled: enabled });
     this._updateContractInspector();
-    this._scheduleAutoSave();
+    if (save) this._scheduleAutoSave();
   }
 
   _setHarmonyMixPct(pct) {
@@ -1513,9 +1556,8 @@ class PhaserApp {
 
   async _toggleSeedAudition() {
     const ok = await this._ensureUnlocked(false);
-    if (!ok) return;
+    if (!ok || this._activeTake?.seed) return;
     this.seedAuditioning = !this.seedAuditioning;
-    if (this.seedAuditioning) this.spark.seedUsed = true;
     this.el.auditionSeedBtn.setAttribute('aria-pressed', String(this.seedAuditioning));
     this.el.auditionSeedBtn.textContent = this.seedAuditioning ? 'Stop Tone' : 'Audition';
     this.engine.setSeedTone({
@@ -1582,6 +1624,7 @@ class PhaserApp {
 
       armBtn.append(titleLine, subLine);
       armBtn.addEventListener('click', () => {
+        if (this._isCaptureLocked()) return;
         this.armedLayerIndex = idx;
         if (!this.engine.isRecording) {
           this.el.recordBtnLabel.textContent = `Rec Layer ${idx + 1}`;
@@ -1657,9 +1700,11 @@ class PhaserApp {
       clearBtn.title = `Clear Layer ${idx + 1}`;
       clearBtn.disabled = layer.durationMs === 0;
       clearBtn.addEventListener('click', () => {
+        if (this._isCaptureLocked()) return;
         this._requestInlineConfirm(
           confirmKey,
           () => {
+            if (this._isCaptureLocked()) return;
             layer.pcmFloat32 = null;
             layer.dryPcmFloat32 = null;
             layer.peaks = [];
@@ -3041,57 +3086,101 @@ class PhaserApp {
   /* =========================================================
      IndexedDB Vault (Save, Reopen, Duplicate, Confirm-Delete, Migration)
      ========================================================= */
+  _resetRevisions() {
+    this._sparkRevision = this._lastCommittedRevision = 0;
+    this._lastSaveError = null;
+  }
+
   _scheduleAutoSave() {
     clearTimeout(this.autoSaveTimer);
+    const spark = this.spark;
+    const revision = ++this._sparkRevision;
     this.el.autoSaveStatus.textContent = 'Saving locally...';
     this.autoSaveTimer = setTimeout(() => {
-      this._persistCurrentSpark(false);
+      if (spark === this.spark && revision === this._sparkRevision) {
+        this._persistCurrentSpark().catch(() => {});
+      }
     }, 850);
   }
 
-  async _persistCurrentSpark(notify = false) {
-    try {
-      this.spark.updatedAt = new Date().toISOString();
-      const serializableLayers = this.spark.layers.map((l) => {
-        const hasWet = l.pcmFloat32 && l.pcmFloat32.length > 0;
-        const hasDry = l.harmonizerApplied && l.dryPcmFloat32 && l.dryPcmFloat32.length > 0;
-        return {
-          index: l.index,
-          name: l.name,
-          gain: l.gain,
-          muted: l.muted,
-          solo: l.solo,
-          durationMs: l.durationMs,
-          sampleRate: l.sampleRate,
-          bitDepth: l.bitDepth,
-          harmonizerApplied: l.harmonizerApplied,
-          offsetCompensatedMs: l.offsetCompensatedMs,
-          peaks: l.peaks,
-          wavBlob: hasWet
-            ? new Blob([encodePcmToWav(l.pcmFloat32, l.sampleRate, l.bitDepth)], { type: 'audio/wav' })
-            : null,
-          dryWavBlob: hasDry
-            ? new Blob([encodePcmToWav(l.dryPcmFloat32, l.sampleRate, l.bitDepth)], { type: 'audio/wav' })
-            : null,
-        };
-      });
-
-      const record = {
-        ...this.spark,
-        sequencer: cloneSequencerState(this.sequencer.state),
-        noodleGraph: cloneNoodleGraph(this.spark.noodleGraph),
-        layers: serializableLayers,
-      };
-      await this.store.saveSpark(record);
-      this.el.autoSaveStatus.textContent = 'Saved in IndexedDB';
-      await this._refreshSparksVault();
-      if (notify) {
-        this.showToast(`Saved "${this.spark.title}"`);
-      }
-    } catch (err) {
-      this.el.autoSaveStatus.textContent = 'Local save unavailable';
-      if (notify) this.showToast(`Save failed: ${err.message}`);
+  async _flushPendingAutoSave() {
+    clearTimeout(this.autoSaveTimer);
+    await this._saveChain;
+    if (this._lastSaveError || this._sparkRevision !== this._lastCommittedRevision) {
+      await this._persistCurrentSpark();
     }
+    if (this._lastSaveError || this._sparkRevision !== this._lastCommittedRevision) {
+      throw new Error('Latest edits still pending');
+    }
+  }
+
+  _persistCurrentSpark(notify = false) {
+    clearTimeout(this.autoSaveTimer);
+    const spark = this.spark;
+    const revision = this._sparkRevision;
+    const save = this._saveChain.then(async () => {
+      if (this.spark !== spark || this._sparkRevision !== revision) return false;
+      try {
+        const record = this._buildSerializableSparkRecord();
+        await this.store.saveSpark(record);
+      } catch (err) {
+        if (this.spark === spark) {
+          this._lastSaveError = err;
+          this.el.autoSaveStatus.textContent = 'Unsaved — retry or export';
+          this.showToast('Save failed. Recording kept in memory.');
+        }
+        throw err;
+      }
+      if (this.spark === spark && this._sparkRevision === revision) {
+        this._lastCommittedRevision = revision;
+        this._lastSaveError = null;
+        this.el.autoSaveStatus.textContent = 'Saved in IndexedDB';
+        if (notify) this.showToast('Saved ' + spark.title);
+      }
+      try {
+        await this._refreshSparksVault();
+      } catch {
+        this.showToast('Saved, but the Sparks list could not refresh.');
+      }
+      return true;
+    });
+    this._saveChain = save.catch(() => {});
+    return save;
+  }
+
+  _buildSerializableSparkRecord() {
+    this.spark.updatedAt = new Date().toISOString();
+    const serializableLayers = this.spark.layers.map((l) => {
+      const hasWet = l.pcmFloat32 && l.pcmFloat32.length > 0;
+      const hasDry = l.harmonizerApplied && l.dryPcmFloat32 && l.dryPcmFloat32.length > 0;
+      return {
+        index: l.index,
+        name: l.name,
+        gain: l.gain,
+        muted: l.muted,
+        solo: l.solo,
+        durationMs: l.durationMs,
+        sampleRate: l.sampleRate,
+        bitDepth: l.bitDepth,
+        harmonizerApplied: l.harmonizerApplied,
+        offsetCompensatedMs: l.offsetCompensatedMs,
+        peaks: l.peaks,
+        wavBlob: hasWet
+          ? new Blob([encodePcmToWav(l.pcmFloat32, l.sampleRate, l.bitDepth)], { type: 'audio/wav' })
+          : null,
+        dryWavBlob: hasDry
+          ? new Blob([encodePcmToWav(l.dryPcmFloat32, l.sampleRate, l.bitDepth)], { type: 'audio/wav' })
+          : null,
+      };
+    });
+
+    const record = {
+      ...this.spark,
+      sequencer: cloneSequencerState(this.sequencer.state),
+      noodleGraph: cloneNoodleGraph(this.spark.noodleGraph),
+      layers: serializableLayers,
+    };
+    return record;
   }
 
   async _refreshSparksVault() {
@@ -3202,15 +3291,47 @@ class PhaserApp {
     this.showToast(`Duplicated "${src.title}"`);
   }
 
-  async _loadSparkFromVault(id) {
+  async _transition(prepare) {
+    if (this._sessionTransitionInProgress || this._isCaptureLocked()) return false;
+    this._sessionTransitionInProgress = true;
+    try {
+      this._flushOpenMidiNotes();
+      const origin = this.spark;
+      const revision = this._sparkRevision;
+      await this._flushPendingAutoSave();
+      const apply = await prepare();
+      if (!apply || this._isCaptureLocked() || this.spark !== origin ||
+          revision !== this._sparkRevision || revision !== this._lastCommittedRevision ||
+          this._lastSaveError || this.activeMidiNoteStarts.size) {
+        this.showToast('Session changed or unavailable. Kept current Spark.');
+        return false;
+      }
+      this.engine.stopPlayback();
+      this.sequencer.stop();
+      this.forgePreview.stop();
+      this._releaseAllPlayVoices();
+      this.midiStandaloneRec = false;
+      this.el.midiRecToggleBtn.setAttribute('aria-pressed', 'false');
+      this.el.midiRecToggleBtn.textContent = 'Rec MIDI';
+      this.el.playTakeLabel.textContent = 'Play Mix';
+      this._syncSharedTransportButton();
+      apply();
+      return true;
+    } catch (err) {
+      this.showToast(err.message || 'Could not switch sessions');
+      return false;
+    } finally {
+      this._sessionTransitionInProgress = false;
+    }
+  }
+
+  _loadSparkFromVault(id) {
+    return this._transition(() => this._prepareSpark(id));
+  }
+
+  async _prepareSpark(id) {
     const record = await this.store.getSpark(id);
     if (!record) return;
-
-    this.engine.stopPlayback();
-    this.sequencer.stop();
-    this.forgePreview.stop();
-    this.el.playTakeLabel.textContent = 'Play Mix';
-    this._syncSharedTransportButton();
 
     const bitDepth = record.audio?.bitDepth || 24;
     const sampleRate = record.audio?.sampleRate || 48000;
@@ -3253,6 +3374,10 @@ class PhaserApp {
       restoredLayers[0].peaks = computePeakEnvelope(decoded.samples, 24);
     }
 
+    return () => this._openSpark(record, restoredLayers);
+  }
+
+  _openSpark(record, restoredLayers) {
     const { wavBlob: _legacy, layers: _rawLayers, ...sparkMeta } = record;
     this.spark = {
       ...sparkMeta,
@@ -3278,6 +3403,8 @@ class PhaserApp {
       layers: restoredLayers,
     };
 
+    this._resetRevisions();
+    this.el.autoSaveStatus.textContent = 'Saved in IndexedDB';
     this._memoryWarned = false;
     this.el.sparkTitleInput.value = this.spark.title;
     this.el.keySelect.value = KEY_ROOTS[this.spark.key] ? this.spark.key : 'C Major';
@@ -3288,7 +3415,7 @@ class PhaserApp {
     this.el.lyricsTextarea.value = this.spark.lyrics || '';
     this.el.recordTimecode.textContent = formatTimecode(this.spark.audio?.durationMs || 0);
 
-    this._setHarmonizerEnabled(this.spark.harmonizer.enabled);
+    this._setHarmonizerEnabled(this.spark.harmonizer.enabled, false);
     this.sequencer.setState(this.spark.sequencer, false);
     this.instruments.setInstrument(this.spark.play.instrumentId);
     this.instruments.applyNoodleGraph(this.spark.noodleGraph);
@@ -3315,13 +3442,10 @@ class PhaserApp {
   }
 
   _createNewSpark() {
-    this.engine.stopPlayback();
-    this.sequencer.stop();
-    this.forgePreview.stop();
-    this._releaseAllPlayVoices();
-    this.el.playTakeLabel.textContent = 'Play Mix';
-    this._syncSharedTransportButton();
+    return this._transition(() => () => this._startFreshSpark());
+  }
 
+  _startFreshSpark() {
     const key = this.el.keySelect.value || 'C Major';
     const bitDepth = Number(this.el.bitDepthSelect.value) === 16 ? 16 : 24;
     const chords = getKeyChords(key);
@@ -3360,6 +3484,8 @@ class PhaserApp {
       layers: createEmptyLayers(this.engine.sampleRate, bitDepth),
     };
 
+    this._resetRevisions();
+    this.el.autoSaveStatus.textContent = 'Ready to save locally';
     this.armedLayerIndex = 0;
     this.midiCaptureOriginMs = 0;
     this._memoryWarned = false;
@@ -3368,7 +3494,7 @@ class PhaserApp {
     this.el.lyricsTextarea.value = '';
     this.el.recordTimecode.textContent = '00:00.0';
 
-    this._setHarmonizerEnabled(false);
+    this._setHarmonizerEnabled(false, false);
     this.sequencer.setState(this.spark.sequencer, false);
     this.instruments.setInstrument('warm-ep');
     this.instruments.applyNoodleGraph(this.spark.noodleGraph);
@@ -3553,14 +3679,18 @@ class PhaserApp {
   }
 }
 
+export { PhaserApp };
+
 function bootPhaserApp() {
   if (window.__phaserAppBooted) return;
   window.__phaserAppBooted = true;
   new PhaserApp();
 }
 
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', bootPhaserApp, { once: true });
-} else {
-  bootPhaserApp();
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bootPhaserApp, { once: true });
+  } else {
+    bootPhaserApp();
+  }
 }
