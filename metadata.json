@@ -1,6 +1,0 @@
-{
-  "name": "Phaser",
-  "description": "A lightweight, human-first mobile audio capture and pre-DAW sketchpad with real-time YIN pitch tracking, 4-voice Messina vocal harmonizer, Lumen Canvas visualizer, IndexedDB storage, and lossless DAW package export.",
-  "requestFramePermissions": ["microphone"],
-  "majorCapabilities": []
-}
