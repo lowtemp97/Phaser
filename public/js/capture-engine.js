@@ -146,7 +146,13 @@ export class CaptureEngine {
   /**
    * Explicit user-gesture unlock required for iOS Safari AudioContext & AudioWorklet.
    */
-  async unlockAudio() {
+  unlockAudio() {
+    // Concurrent gestures must share the same worklet and output graph.
+    if (!this.unlocking) this.unlocking = this._unlockAudio().finally(() => { this.unlocking = null; });
+    return this.unlocking;
+  }
+
+  async _unlockAudio() {
     if (!this.audioCtx) {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) {
@@ -601,16 +607,23 @@ export class CaptureEngine {
   /**
    * Starts lossless PCM recording via AudioWorklet, optionally playing back backing overdub layers in sync.
    */
-  async startRecording({ backingLayers = [], playbackLayers = null, armedIndex = 0, seedMode = 'choir-hum' } = {}) {
+  async startRecording({ cancelled = () => false, backingLayers = [], playbackLayers = null, armedIndex = 0, seedMode = 'choir-hum' } = {}) {
     await this.unlockAudio();
 
+    if (cancelled()) return;
     this._autoSeedDuringRec = this.selectedDeviceId === 'seed-voice';
     this.takeSeedMode = seedMode;
     this.usedHarmony = false;
     if (this._autoSeedDuringRec) {
       this.setSeedTone({ active: true, mode: seedMode });
     } else {
-      if (this.inputTrack?.readyState !== 'live') await this.connectInputDevice(this.selectedDeviceId);
+      if (this.inputTrack?.readyState !== 'live') {
+        await this.connectInputDevice(this.selectedDeviceId);
+        if (cancelled()) {
+          this._disconnectMic();
+          return;
+        }
+      }
       if (this.inputTrack?.readyState !== 'live') throw new Error('No live microphone. Retry recording.');
     }
 
@@ -622,6 +635,12 @@ export class CaptureEngine {
     this.capturedNotes = [];
     this.activeNote = null;
 
+    const sourceLayers = Array.isArray(backingLayers) && backingLayers.length > 0
+      ? backingLayers
+      : Array.isArray(playbackLayers)
+        ? playbackLayers
+        : [];
+    const prepared = this.prepareLayers(sourceLayers, armedIndex);
     // Shared AudioContext clock timestamp eliminates MessagePort jitter between backing playback and recording
     const syncLeadSec = 0.045;
     const syncStartAt = this.audioCtx.currentTime + syncLeadSec;
@@ -631,18 +650,9 @@ export class CaptureEngine {
     this.invalidChunk = false;
     this.isRecording = true;
 
-    // Play back unmuted backing layers scheduled to exact sample zero when overdubbing
-    const sourceLayers = Array.isArray(backingLayers) && backingLayers.length > 0
-      ? backingLayers
-      : Array.isArray(playbackLayers)
-        ? playbackLayers
-        : [];
-    const playableBacking = sourceLayers.filter(
-      (l) => l.index !== armedIndex && l.pcmFloat32 && l.pcmFloat32.length > 0
-    );
-    if (playableBacking.length > 0) {
+    if (prepared.size) {
       await this.playLayers(sourceLayers, {
-        excludeIndex: armedIndex,
+        prepared, excludeIndex: armedIndex,
         startAt: syncStartAt,
         onEnded: () => {},
       });
@@ -810,6 +820,18 @@ export class CaptureEngine {
     };
   }
 
+  // Copy large takes before choosing a downbeat, especially on slower phones.
+  prepareLayers(layers, excludeIndex = -1) {
+    const buffers = new Map();
+    for (const layer of layers) {
+      if (layer.index === excludeIndex || !layer.pcmFloat32?.length) continue;
+      const buf = this.audioCtx.createBuffer(1, layer.pcmFloat32.length, layer.sampleRate || this.sampleRate);
+      buf.getChannelData(0).set(layer.pcmFloat32);
+      buffers.set(layer, buf);
+    }
+    return buffers;
+  }
+
   /**
    * Plays all active layers synchronously with per-layer Mute, Solo, and Gain routing.
    * Returns true if at least one populated layer started playing, false otherwise.
@@ -821,9 +843,10 @@ export class CaptureEngine {
         : optionsOrOnEnded || {};
     const { excludeIndex = -1, startAt = null, onEnded = () => {} } = opts;
 
-    await this.unlockAudio();
+    if (!this.isUnlocked) await this.unlockAudio();
     this.stopPlayback();
 
+    const prepared = opts.prepared ?? this.prepareLayers(layers, excludeIndex);
     const anySolo = layers.some(
       (l) => l.solo && l.pcmFloat32 && l.pcmFloat32.length > 0 && l.index !== excludeIndex
     );
@@ -837,10 +860,7 @@ export class CaptureEngine {
       if (layer.index === excludeIndex) continue;
       if (!layer.pcmFloat32 || layer.pcmFloat32.length === 0) continue;
 
-      const sr = layer.sampleRate || this.sampleRate;
-      const buf = this.audioCtx.createBuffer(1, layer.pcmFloat32.length, sr);
-      buf.getChannelData(0).set(layer.pcmFloat32);
-
+      const buf = prepared.get(layer);
       const src = this.audioCtx.createBufferSource();
       src.buffer = buf;
 

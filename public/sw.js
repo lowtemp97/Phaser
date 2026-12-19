@@ -4,7 +4,7 @@
  * so field recording works reliably with zero cellular or Wi-Fi signal.
  */
 
-const CACHE_NAME = 'phaser-field-v3.1.0';
+const CACHE_NAME = 'phaser-field-wave2';
 const FONT_CACHE = 'phaser-fonts-v1';
 
 const PRECACHE_ASSETS = [
@@ -13,6 +13,7 @@ const PRECACHE_ASSETS = [
   '/manifest.webmanifest',
   '/css/styles.css',
   '/js/app.js',
+  '/js/transport.js',
   '/js/capture-engine.js',
   '/js/dsp-worklet.js',
   '/js/lumen-renderer.js',

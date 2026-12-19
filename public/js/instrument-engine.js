@@ -107,6 +107,7 @@ export class InstrumentEngine {
     this.initialized = false;
 
     this.maxPolyphony = 16;
+    this.sources = new Set();
     this.activeVoices = new Map(); // voiceKey -> { midi, stopFn, createdAt, sustained }
     this.sustainHeld = false;
     this.currentInstrumentId = 'warm-ep';
@@ -200,7 +201,8 @@ export class InstrumentEngine {
     const spaceDry = ctx.createGain();
     const spaceWet = ctx.createGain();
     const convolver = ctx.createConvolver();
-    convolver.buffer = createImpulseBuffer(ctx, 1.5, 2.7);
+    this.roomImpulse ??= createImpulseBuffer(ctx, 1.5, 2.7);
+    convolver.buffer = this.roomImpulse;
     const spaceOut = ctx.createGain();
     spaceIn.connect(spaceDry);
     spaceDry.connect(spaceOut);
@@ -503,6 +505,31 @@ export class InstrumentEngine {
     }
   }
 
+  _track(source) {
+    this.hasPlayed = true;
+    this.sources.add(source);
+    source.onended = () => this.sources.delete(source);
+    return source;
+  }
+
+  cancelSources(bpm = 92) {
+    // Includes one-shots, scheduled releases and oscillators yet to start.
+    for (const source of this.sources) {
+      try { source.stop(); } catch { /* already ended */ }
+      source.disconnect();
+    }
+    this.sources.clear();
+    // Empty echo feedback and convolution tails before the next Spark.
+    if (this.hasPlayed && this.graphNodes) {
+      this.graphNodes.output.out.disconnect();
+      this.graphNodes.delay.fb.disconnect();
+      this._buildGraphAudioNodes();
+      this.applyNoodleGraph(this.noodleGraph);
+      this.setDelayTempo(bpm);
+      this.hasPlayed = false;
+    }
+  }
+
   _midiToDrumSlotIndex(midi) {
     const exact = DRUM_PAD_SLOTS.findIndex((s) => s.midi === midi);
     if (exact >= 0) return exact;
@@ -520,7 +547,7 @@ export class InstrumentEngine {
     const dest = this.graphNodes.source.in;
 
     if (drumId === 'kick') {
-      const osc = ctx.createOscillator();
+      const osc = this._track(ctx.createOscillator());
       const gain = ctx.createGain();
       osc.type = 'sine';
       osc.frequency.setValueAtTime(148, t);
@@ -538,7 +565,7 @@ export class InstrumentEngine {
 
     if (drumId === 'snare') {
       // Tone body
-      const osc = ctx.createOscillator();
+      const osc = this._track(ctx.createOscillator());
       const oscGain = ctx.createGain();
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(215, t);
@@ -551,7 +578,7 @@ export class InstrumentEngine {
       osc.stop(t + 0.16);
 
       // Snare wires noise
-      const noise = ctx.createBufferSource();
+      const noise = this._track(ctx.createBufferSource());
       noise.buffer = this.noiseBuffer;
       const hp = ctx.createBiquadFilter();
       hp.type = 'highpass';
@@ -569,7 +596,7 @@ export class InstrumentEngine {
 
     if (drumId === 'hat-closed' || drumId === 'hat-open') {
       const dur = drumId === 'hat-open' ? 0.32 : 0.065;
-      const noise = ctx.createBufferSource();
+      const noise = this._track(ctx.createBufferSource());
       noise.buffer = this.noiseBuffer;
       const bp = ctx.createBiquadFilter();
       bp.type = 'highpass';
@@ -588,7 +615,7 @@ export class InstrumentEngine {
     if (drumId === 'clap') {
       for (let i = 0; i < 3; i++) {
         const hitT = t + i * 0.011;
-        const noise = ctx.createBufferSource();
+        const noise = this._track(ctx.createBufferSource());
         noise.buffer = this.noiseBuffer;
         const bp = ctx.createBiquadFilter();
         bp.type = 'bandpass';
@@ -608,7 +635,7 @@ export class InstrumentEngine {
     }
 
     if (drumId === 'rim') {
-      const osc = ctx.createOscillator();
+      const osc = this._track(ctx.createOscillator());
       const gain = ctx.createGain();
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(620, t);
@@ -623,7 +650,7 @@ export class InstrumentEngine {
     }
 
     if (drumId === 'tom') {
-      const osc = ctx.createOscillator();
+      const osc = this._track(ctx.createOscillator());
       const gain = ctx.createGain();
       osc.type = 'sine';
       osc.frequency.setValueAtTime(175, t);
@@ -638,7 +665,7 @@ export class InstrumentEngine {
     }
 
     // 'shaker'
-    const noise = ctx.createBufferSource();
+    const noise = this._track(ctx.createBufferSource());
     noise.buffer = this.noiseBuffer;
     const bp = ctx.createBiquadFilter();
     bp.type = 'bandpass';
@@ -666,7 +693,7 @@ export class InstrumentEngine {
     let releaseSec = 0.22 * this.releaseScale;
 
     const addOsc = (type, f, gainAmt = 1.0) => {
-      const o = ctx.createOscillator();
+      const o = this._track(ctx.createOscillator());
       o.type = type;
       o.frequency.setValueAtTime(f, now);
       if (gainAmt !== 1.0) {
@@ -682,7 +709,7 @@ export class InstrumentEngine {
 
     const addPickTransient = (cutoff = 2800, amt = 0.12, dur = 0.025) => {
       if (!this.noiseBuffer) return;
-      const n = ctx.createBufferSource();
+      const n = this._track(ctx.createBufferSource());
       n.buffer = this.noiseBuffer;
       const nf = ctx.createBiquadFilter();
       nf.type = 'bandpass';

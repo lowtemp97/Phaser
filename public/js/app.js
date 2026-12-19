@@ -17,6 +17,7 @@ import {
   midiToFreq,
   midiToNoteName,
 } from './capture-engine.js';
+import { Transport } from './transport.js';
 import { LumenRenderer } from './lumen-renderer.js';
 import {
   DRUM_PAD_SLOTS,
@@ -468,7 +469,7 @@ class PhaserApp {
     this.monitorEnabled = false;
     this.seedAuditioning = false;
     this.tapTimestamps = [];
-    this.progTimer = null;
+    this.transport = new Transport();
     this.progPlayingIdx = -1;
     this.recTimer = null;
     this.recStartEpoch = 0;
@@ -484,7 +485,7 @@ class PhaserApp {
 
     // Keyboard & Pad Multi-Touch State
     this.midiStandaloneRec = false;
-    this.midiCaptureOriginMs = 0;
+    this.midiCaptureOriginMs = null;
     this.activeKeyboardNotes = new Set();
     this.activeMidiNoteStarts = new Map();
     this.activePadPointers = new Map(); // pointerId -> { padIndex, midi, voiceKey }
@@ -611,7 +612,7 @@ class PhaserApp {
     if (this.engine.isUnlocked) {
       this._attachSubEngines();
       this.el.audioUnlockBar.classList.add('is-hidden');
-      if (this.engine.audioCtx && this.engine.audioCtx.state === 'suspended') {
+      if (this.engine.audioCtx && ['suspended', 'interrupted'].includes(this.engine.audioCtx.state)) {
         await this.engine.audioCtx.resume();
       }
       return true;
@@ -828,6 +829,7 @@ class PhaserApp {
     });
 
     this.el.tapTempoBtn.addEventListener('click', () => this._handleTapBeat());
+    document.getElementById('stopAllBtn').addEventListener('click', () => this._stopAll());
     this.el.sharedTransportBtn.addEventListener('click', () => this._toggleSharedTransport());
     this.el.newSparkBtn.addEventListener('click', () => this._createNewSpark());
 
@@ -985,7 +987,7 @@ class PhaserApp {
       this.el.midiRecToggleBtn.setAttribute('aria-pressed', String(this.midiStandaloneRec));
       this.el.midiRecToggleBtn.textContent = this.midiStandaloneRec ? 'Stop MIDI' : 'Rec MIDI';
       if (this.midiStandaloneRec) {
-        this.midiCaptureOriginMs = 0;
+        this.midiCaptureOriginMs = this.transport.mode ? this.transport.epoch * 1000 : null;
         this.showToast('MIDI recording armed — play pads or keys to capture');
       } else {
         this._flushOpenMidiNotes();
@@ -993,8 +995,9 @@ class PhaserApp {
       this._updateMidiKbSummary();
     });
     this.el.clearMidiNotesBtn.addEventListener('click', () => {
+      this.activeMidiNoteStarts.clear();
       this.spark.playedMidiNotes = [];
-      this.midiCaptureOriginMs = 0;
+      this.midiCaptureOriginMs = null;
       this._updateMidiKbSummary();
       this._updateContractInspector();
       this._scheduleAutoSave();
@@ -1233,37 +1236,129 @@ class PhaserApp {
   /* =========================================================
      Shared Transport & Tap Tempo
      ========================================================= */
-  async _toggleSharedTransport() {
-    await this._ensureUnlocked(false);
-    const anyPlaying = this.engine.isPlaying || this.sequencer.isPlaying || this.forgePreview.isPlaying;
-    if (anyPlaying) {
-      this.engine.stopPlayback();
-      this.sequencer.stop();
-      this.forgePreview.stop();
-      this.el.playTakeLabel.textContent = 'Play Mix';
-      this._syncSharedTransportButton();
-      return;
-    }
+  _playing() {
+    return Boolean(this.pendingPlay || this.transport.mode || this.engine.isPlaying ||
+      this.forgePreview.isPlaying || this._activeTake);
+  }
 
-    if (this._hasAnyRecordedLayer()) {
-      const started = await this.engine.playLayers(this.spark.layers, {
-        onEnded: () => {
-          this.el.playTakeLabel.textContent = 'Play Mix';
-          this._syncSharedTransportButton();
-        },
-      });
-      if (started) {
-        this.el.playTakeLabel.textContent = 'Stop Mix';
-      }
-    }
-    this.sequencer.start();
-    this._syncSharedTransportButton();
+  _toggleSharedTransport() {
+    return this._playing() ? this._stopAll() : this._play('session');
   }
 
   _syncSharedTransportButton() {
-    const active = this.engine.isPlaying || this.sequencer.isPlaying;
+    const active = this._playing();
     this.el.sharedTransportBtn.setAttribute('aria-pressed', String(active));
-    this.el.sharedTransportLabel.textContent = active ? 'Stop Session' : 'Play Session';
+    this.el.sharedTransportLabel.textContent = this._activeTake?.state === 'finalizing'
+      ? 'Saving…' : active ? 'Stop' : 'Play Session';
+    this.el.playTakeLabel.textContent = this.engine.isPlaying ? 'Stop Mix' : 'Play Mix';
+    this.el.playProgressionBtn.textContent = ['session','chords'].includes(this.transport.mode)
+      ? 'Stop Chords' : 'Play Chords';
+  }
+
+  _silence() {
+    this.pendingPlay = false;
+    this.transport?.stop();
+    this.sequencer.stop();
+    this.forgePreview.stop();
+    this.engine.stopPlayback();
+    this._releaseAllPlayVoices();
+    this.instruments?.cancelSources(this.spark.bpm);
+    if (this.seedAuditioning) {
+      this.seedAuditioning = false;
+      this.engine.setSeedTone({ active: false });
+      this.el.auditionSeedBtn.setAttribute('aria-pressed', 'false');
+      this.el.auditionSeedBtn.textContent = 'Audition';
+    }
+    if (this.progPlayingIdx >= 0) {
+      this.progPlayingIdx = -1;
+      this._renderProgression();
+    }
+    this._syncSharedTransportButton();
+  }
+
+  _stopAll() {
+    this._silence();
+    this.midiStandaloneRec = false;
+    this.midiCaptureOriginMs = null;
+    this.el.midiRecToggleBtn.setAttribute('aria-pressed', 'false');
+    this.el.midiRecToggleBtn.textContent = 'Rec MIDI';
+    this._updateMidiKbSummary();
+    const take = this._activeTake;
+    if (!take) return;
+    if (take.state === 'preparing' || take.state === 'starting') {
+      take.cancelled = true;
+      return;
+    }
+    if (take.state === 'finalizing') return take.completion;
+    take.completion = this._finishTake();
+    return take.completion;
+  }
+
+  async _play(mode) {
+    if (this._sessionTransitionInProgress || this._isCaptureLocked()) return;
+    this._silence();
+    const run = this.transport.generation;
+    this.pendingPlay = true;
+    this._syncSharedTransportButton();
+    try {
+      if (!await this._ensureUnlocked() || run !== this.transport.generation) return;
+      this.pendingPlay = false;
+      if (mode === 'preview') {
+        this.forgePreview.start(this.forgeCurrentSketch, {
+          humanFeel: this.forgeFeel / 100, energy: this.forgeEnergy / 100,
+        });
+        const ctx = this.engine.audioCtx;
+        this.transport.start(ctx, mode, ctx.currentTime + 0.08, {
+          bpm: () => this.forgePreview.sketch.bpm,
+          step: (...args) => this.forgePreview.scheduleTick(...args),
+        });
+        return;
+      }
+      const layers = mode === 'mix' || mode === 'session' ? this.engine.prepareLayers(this.spark.layers) : null;
+      const epoch = this.engine.audioCtx.currentTime + 0.08;
+      if (layers) {
+        await this.engine.playLayers(this.spark.layers, {
+          prepared: layers, startAt: epoch, onEnded: () => this._syncSharedTransportButton(),
+        });
+        if (run !== this.transport.generation) return;
+      }
+      if (mode !== 'mix') this._startGrid(mode, epoch);
+    } catch (error) {
+      if (run === this.transport.generation) this._silence();
+      this.showToast(error.message);
+    } finally {
+      if (run === this.transport.generation) this.pendingPlay = false;
+      this._syncSharedTransportButton();
+    }
+  }
+
+  _startGrid(mode, epoch) {
+    const rhythm = mode !== 'chords';
+    if (rhythm) this.sequencer.start();
+    if (this.midiStandaloneRec) this.midiCaptureOriginMs = epoch * 1000;
+    const melodic = () => this.spark.play.instrumentId === 'studio-kit' ? 'warm-ep' : this.spark.play.instrumentId;
+    this.transport.start(this.engine.audioCtx, mode, epoch, {
+      bpm: () => this.spark.bpm,
+      step: rhythm ? (...args) => this.sequencer.scheduleTick(...args) : null,
+      notes: mode === 'session' ? this.spark.playedMidiNotes : [],
+      note: (n, atTime) => this.instruments.noteOn(n.midi, n.velocity, {
+        instrumentId: n.channel === 9 ? 'studio-kit' : melodic(),
+        atTime, durationSec: n.durationMs / 1000,
+      }),
+      chord: mode === 'pattern' ? null : (beat, at) => {
+        const list = this.spark.progression;
+        if (!list.length) return;
+        const index = beat % list.length;
+        const chord = list[index];
+        this._soundChord(chord, at);
+        return { index, chord };
+      },
+      display: ({ index, chord }) => {
+        this.progPlayingIdx = index;
+        this._applyActiveChord(chord);
+        this._renderProgression();
+      },
+    });
   }
 
   _handleTapBeat() {
@@ -1320,6 +1415,7 @@ class PhaserApp {
     if (state.captureAborted) {
       clearInterval(this.recTimer);
       this._activeTake = null;
+      this._silence();
     }
     if (typeof state.recording === 'boolean') {
       this.lumen.setRecording(state.recording);
@@ -1371,18 +1467,20 @@ class PhaserApp {
     return Boolean(this._activeTake || this._inputChanging || this.engine.isRecording || this.engine.isCountingIn);
   }
 
-  async _toggleRecording() {
+  async _finishTake() {
     const current = this._activeTake;
     if (current?.state === 'counting') {
       this._activeTake = null;
       this.engine.cancelCountIn();
       this.el.recordBtnLabel.textContent = `Rec Layer ${this.armedLayerIndex + 1}`;
+      this._syncSharedTransportButton();
       this.showToast('Count-in cancelled');
       return;
     }
 
     if (current?.state === 'recording') {
       current.state = 'finalizing';
+      this._syncSharedTransportButton();
       clearInterval(this.recTimer);
       this.recTimer = null;
       this._flushOpenMidiNotes();
@@ -1433,27 +1531,25 @@ class PhaserApp {
         this.showToast(error.message || 'Unable to finish recording');
       } finally {
         if (current === this._activeTake) this._activeTake = null;
+        this._syncSharedTransportButton();
+        this._updateMidiKbSummary();
       }
-      return;
     }
+  }
 
+  async _toggleRecording() {
+    if (this._activeTake) return this._stopAll();
     if (this._sessionTransitionInProgress || this._isCaptureLocked()) return;
+    const mode = this.transport.mode === 'preview' ? null : this.transport.mode;
+    this._silence();
     const take = {
       id: ++this._takeSeq, sparkId: this.spark.id, layerIndex: this.armedLayerIndex,
       state: 'preparing', seed: this.engine.selectedDeviceId === 'seed-voice',
     };
     this._activeTake = take;
+    this._syncSharedTransportButton();
     try {
-      const ok = await this._ensureUnlocked(false);
-      if (!ok) return;
-
-      // Stop Forge preview & active mix playback before mic capture so nothing bleeds unintentionally
-      this.forgePreview.stop();
-      if (this.engine.isPlaying) {
-        this.engine.stopPlayback();
-        this.el.playTakeLabel.textContent = 'Play Mix';
-        this._syncSharedTransportButton();
-      }
+      if (!await this._ensureUnlocked(false) || take.cancelled) return;
 
       if (this.countInEnabled) {
         take.state = 'counting';
@@ -1471,51 +1567,38 @@ class PhaserApp {
       this._activeOverdubOffsetMs = this._activeRecordingIsOverdub ? this.spark.overdubOffsetMs : 0;
 
       take.state = 'starting';
-      await this.engine.startRecording({
+      const timing = await this.engine.startRecording({
+        cancelled: () => take.cancelled || this._activeTake !== take,
         backingLayers: this.spark.layers,
         armedIndex: take.layerIndex, seedMode: this.spark.seedMode,
       });
-      if (this._activeTake !== take) return;
+      if (this._activeTake !== take || !timing) return;
       take.state = 'recording';
-      this.recStartEpoch = this.engine.recordStartMs;
+      this.recStartEpoch = timing.syncStartAt * 1000;
+      if (take.cancelled) return await this._stopAll();
+      if (mode) this._startGrid(mode, timing.syncStartAt);
+      this._syncSharedTransportButton();
+      this._updateMidiKbSummary();
       this.recTimer = setInterval(() => {
-        const elapsed = performance.now() - this.recStartEpoch;
+        const elapsed = Math.max(0, this.engine.audioCtx.currentTime * 1000 - this.recStartEpoch);
         this.el.recordTimecode.textContent = formatTimecode(elapsed);
       }, 100);
     } catch (err) {
-      if (this._activeTake === take && this.engine.isRecording) this.engine.abortRecording();
+      if (this._activeTake === take && take.state === 'recording') await this._stopAll();
+      else if (this._activeTake === take && this.engine.isRecording) this.engine.abortRecording();
       this.showToast(err.message || 'Recording failed to start.');
     } finally {
-      if (this._activeTake === take && take.state !== 'recording') this._activeTake = null;
+      if (this._activeTake === take && take.state !== 'recording') {
+        this._activeTake = null;
+        this._syncSharedTransportButton();
+      }
     }
   }
 
-  async _toggleAudioMixPlayback() {
-    const ok = await this._ensureUnlocked(false);
-    if (!ok) return;
-
-    if (this.engine.isPlaying) {
-      this.engine.stopPlayback();
-      this.el.playTakeLabel.textContent = 'Play Mix';
-      this._syncSharedTransportButton();
-      return;
-    }
-
-    if (!this._hasAnyRecordedLayer()) {
-      this.showToast('Record at least one layer first to play the mix.');
-      return;
-    }
-
-    const started = await this.engine.playLayers(this.spark.layers, {
-      onEnded: () => {
-        this.el.playTakeLabel.textContent = 'Play Mix';
-        this._syncSharedTransportButton();
-      },
-    });
-    if (started) {
-      this.el.playTakeLabel.textContent = 'Stop Mix';
-      this._syncSharedTransportButton();
-    }
+  _toggleAudioMixPlayback() {
+    if (this.engine.isPlaying) return this._stopAll();
+    if (!this._hasAnyRecordedLayer()) return this.showToast('Record at least one layer first to play the mix.');
+    return this._play('mix');
   }
 
   async _toggleMonitor() {
@@ -1557,8 +1640,9 @@ class PhaserApp {
   }
 
   async _toggleSeedAudition() {
+    const run = this.transport.generation;
     const ok = await this._ensureUnlocked(false);
-    if (!ok || this._activeTake?.seed) return;
+    if (!ok || run !== this.transport.generation || this._activeTake?.seed) return;
     this.seedAuditioning = !this.seedAuditioning;
     this.el.auditionSeedBtn.setAttribute('aria-pressed', String(this.seedAuditioning));
     this.el.auditionSeedBtn.textContent = this.seedAuditioning ? 'Stop Tone' : 'Audition';
@@ -1895,7 +1979,8 @@ class PhaserApp {
     const btnEl = this.el.perfPadGrid.querySelector(`[data-pad-index="${padIndex}"]`);
 
     if (active) {
-      await this._ensureUnlocked(false);
+      const run = this.transport.generation;
+      if (!await this._ensureUnlocked(false) || run !== this.transport.generation) return;
       this.activePadIndices.add(padIndex);
       if (btnEl) btnEl.classList.add('is-active');
       if (pointerId !== null) {
@@ -1989,7 +2074,8 @@ class PhaserApp {
   }
 
   async _triggerPlayNoteOn(midi, velocity = 98) {
-    await this._ensureUnlocked(false);
+    const run = this.transport.generation;
+    if (!await this._ensureUnlocked(false) || run !== this.transport.generation) return;
     this.activeKeyboardNotes.add(midi);
     this.instruments.noteOn(midi, velocity);
     this.lumen.triggerPerformanceBurst(velocity / 127, true);
@@ -2037,6 +2123,7 @@ class PhaserApp {
     this.activePadIndices.clear();
     this.activePadPointers.clear();
     this.instruments.panic();
+    this.instruments.setSustain(this.spark.play.sustain);
     this._syncKeyboardKeyHighlights();
     this.el.perfPadGrid.querySelectorAll('.perf-pad.is-active').forEach((el) => el.classList.remove('is-active'));
     this._updateMidiKbSummary();
@@ -2045,13 +2132,7 @@ class PhaserApp {
   _triggerPanic() {
     this.spark.play.sustain = false;
     this.el.playSustainBtn.setAttribute('aria-pressed', 'false');
-    this._releaseAllPlayVoices();
-    this.sequencer.stop();
-    this.forgePreview.stop();
-    this.engine.stopPlayback();
-    this.el.playTakeLabel.textContent = 'Play Mix';
-    this._syncSharedTransportButton();
-    this.showToast('Panic: all ringing voices stopped');
+    return this._stopAll();
   }
 
   _syncKeyboardKeyHighlights() {
@@ -2067,11 +2148,11 @@ class PhaserApp {
 
   _recordMidiNoteStart(midi, velocity, channel = 0) {
     if (!this._isMidiCaptureActive()) return;
-    const now = performance.now();
+    const now = this.engine.audioCtx.currentTime * 1000;
     if (this.engine.isRecording) {
       this.activeMidiNoteStarts.set(midi, { startEpoch: now, originEpoch: this.recStartEpoch, velocity, channel });
     } else {
-      if (!this.midiCaptureOriginMs) this.midiCaptureOriginMs = now;
+      if (this.midiCaptureOriginMs == null) this.midiCaptureOriginMs = now;
       this.activeMidiNoteStarts.set(midi, { startEpoch: now, originEpoch: this.midiCaptureOriginMs, velocity, channel });
     }
   }
@@ -2080,9 +2161,9 @@ class PhaserApp {
     const entry = this.activeMidiNoteStarts.get(midi);
     if (!entry) return;
     this.activeMidiNoteStarts.delete(midi);
-    const origin = entry.originEpoch || entry.startEpoch;
+    const origin = entry.originEpoch ?? entry.startEpoch;
     const startMs = Math.max(0, Math.round(entry.startEpoch - origin));
-    const durationMs = Math.max(80, Math.round(performance.now() - entry.startEpoch));
+    const durationMs = Math.max(80, Math.round(this.engine.audioCtx.currentTime * 1000 - entry.startEpoch));
     this.spark.playedMidiNotes.push({
       midi,
       startMs,
@@ -2098,10 +2179,10 @@ class PhaserApp {
 
   _recordOneShotMidiNote(midi, velocity, channel = 9) {
     if (!this._isMidiCaptureActive()) return;
-    const now = performance.now();
+    const now = this.engine.audioCtx.currentTime * 1000;
     const origin = this.engine.isRecording
       ? this.recStartEpoch
-      : (this.midiCaptureOriginMs || (this.midiCaptureOriginMs = now));
+      : (this.midiCaptureOriginMs ?? (this.midiCaptureOriginMs = now));
     this.spark.playedMidiNotes.push({
       midi,
       startMs: Math.max(0, Math.round(now - origin)),
@@ -2121,6 +2202,7 @@ class PhaserApp {
   }
 
   _updateMidiKbSummary() {
+    if (!this.el.midiKbSummary) return;
     const count = (this.spark.playedMidiNotes || []).length;
     const modeLabel = this.engine.isRecording
       ? 'Recording MIDI (locked to audio take)'
@@ -2133,16 +2215,8 @@ class PhaserApp {
   /* =========================================================
      Play Workspace: 16-Step Sequencer
      ========================================================= */
-  async _toggleSequencerPlayback() {
-    await this._ensureUnlocked(false);
-    if (this.sequencer.isPlaying) {
-      this.sequencer.stop();
-    } else {
-      this.forgePreview.stop();
-      this.sequencer.start();
-    }
-    this._syncSequencerControlsUI();
-    this._syncSharedTransportButton();
+  _toggleSequencerPlayback() {
+    return this.sequencer.isPlaying ? this._stopAll() : this._play('pattern');
   }
 
   _syncSequencerControlsUI() {
@@ -2216,7 +2290,8 @@ class PhaserApp {
         stepBtn.textContent = lvl === 2 ? '!' : String(s + 1);
         stepBtn.setAttribute('aria-label', `${track.name} step ${s + 1}`);
         stepBtn.addEventListener('click', async () => {
-          await this._ensureUnlocked(false);
+          const run = this.transport.generation;
+          if (!await this._ensureUnlocked(false) || run !== this.transport.generation) return;
           this.sequencer.cycleStep(tIdx, s);
           this._renderSequencerTracks();
           this._scheduleAutoSave();
@@ -2439,15 +2514,19 @@ class PhaserApp {
       this.engine.setHarmonizerChord(chordObj.freqs, chordObj.rootFreq, false);
     }
     if (audition && this.instruments.initialized) {
-      chordObj.midi.forEach((m, idx) => {
-        this.instruments.noteOn(m, 78, {
-          instrumentId: this.spark.play.instrumentId === 'studio-kit' ? 'warm-ep' : this.spark.play.instrumentId,
-          atTime: this.engine.audioCtx.currentTime + idx * 0.014,
-          durationSec: 0.72,
-        });
-      });
-      this.lumen.triggerPerformanceBurst(0.55, true);
+      this._soundChord(chordObj, this.engine.audioCtx.currentTime);
     }
+  }
+
+  _soundChord(chordObj, at) {
+    chordObj.midi.forEach((m, idx) => {
+      this.instruments.noteOn(m, 78, {
+        instrumentId: this.spark.play.instrumentId === 'studio-kit' ? 'warm-ep' : this.spark.play.instrumentId,
+        atTime: at + idx * 0.014,
+        durationSec: 0.72,
+      });
+    });
+    this.lumen.triggerPerformanceBurst(0.55, true);
   }
 
   _renderChordPads() {
@@ -2466,7 +2545,8 @@ class PhaserApp {
       sym.textContent = ch.symbol;
       btn.append(roman, sym);
       btn.addEventListener('click', async () => {
-        await this._ensureUnlocked(false);
+        const run = this.transport.generation;
+        if (!await this._ensureUnlocked(false) || run !== this.transport.generation) return;
         this._applyActiveChord(ch, true);
         if (this.spark.progression.length < 8) {
           this.spark.progression.push(ch);
@@ -2506,29 +2586,9 @@ class PhaserApp {
     });
   }
 
-  async _toggleProgressionPlayback() {
-    await this._ensureUnlocked(false);
-    if (this.progTimer !== null) {
-      clearInterval(this.progTimer);
-      this.progTimer = null;
-      this.progPlayingIdx = -1;
-      this.el.playProgressionBtn.textContent = 'Play Chords';
-      this._renderProgression();
-      return;
-    }
-    if (!this.spark.progression.length) return;
-    const barMs = Math.round((60000 / this.spark.bpm) * 2);
-    let idx = 0;
-    const playStep = () => {
-      const ch = this.spark.progression[idx % this.spark.progression.length];
-      this.progPlayingIdx = idx % this.spark.progression.length;
-      this._applyActiveChord(ch, true);
-      this._renderProgression();
-      idx++;
-    };
-    this.el.playProgressionBtn.textContent = 'Stop Chords';
-    playStep();
-    this.progTimer = setInterval(playStep, barMs);
+  _toggleProgressionPlayback() {
+    if (['session', 'chords'].includes(this.transport.mode)) return this._stopAll();
+    if (this.spark.progression.length) return this._play('chords');
   }
 
   _renderRhythmGrid() {
@@ -2671,17 +2731,8 @@ class PhaserApp {
     });
   }
 
-  async _toggleForgeListen() {
-    await this._ensureUnlocked(false);
-    if (this.forgePreview.isPlaying) {
-      this.forgePreview.stop();
-      return;
-    }
-    this.sequencer.stop();
-    this.forgePreview.start(this.forgeCurrentSketch, {
-      humanFeel: this.forgeFeel / 100,
-      energy: this.forgeEnergy / 100,
-    });
+  _toggleForgeListen() {
+    return this.forgePreview.isPlaying ? this._stopAll() : this._play('preview');
   }
 
   _forgePickFreshSketch() {
@@ -2826,7 +2877,7 @@ class PhaserApp {
     this._scheduleAutoSave();
 
     if (openPlayAfter) {
-      this.forgePreview.stop();
+      if (this.forgePreview.isPlaying) this._stopAll();
       this._switchWorkspace('play');
       this.showToast(`Opened "${sk.name}" in Play — ready to perform & edit`);
     } else {
@@ -3308,10 +3359,7 @@ class PhaserApp {
         this.showToast('Session changed or unavailable. Kept current Spark.');
         return false;
       }
-      this.engine.stopPlayback();
-      this.sequencer.stop();
-      this.forgePreview.stop();
-      this._releaseAllPlayVoices();
+      this._silence();
       this.midiStandaloneRec = false;
       this.el.midiRecToggleBtn.setAttribute('aria-pressed', 'false');
       this.el.midiRecToggleBtn.textContent = 'Rec MIDI';
@@ -3489,7 +3537,7 @@ class PhaserApp {
     this._resetRevisions();
     this.el.autoSaveStatus.textContent = 'Ready to save locally';
     this.armedLayerIndex = 0;
-    this.midiCaptureOriginMs = 0;
+    this.midiCaptureOriginMs = null;
     this._memoryWarned = false;
     this.forgeUndoStack = [];
     this.el.sparkTitleInput.value = this.spark.title;

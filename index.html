@@ -46,6 +46,14 @@
           </button>
         </nav>
 
+        <div class="session-transport" role="group" aria-label="Spark transport">
+          <button type="button" class="btn-secondary btn-compact" id="sharedTransportBtn"
+            aria-pressed="false" title="Layers, pattern, chords and captured MIDI">
+            <span id="sharedTransportLabel">Play Session</span>
+          </button>
+          <button type="button" class="btn-secondary btn-compact" id="stopAllBtn"
+            aria-label="Stop all and finish recording" title="Stop all and finish recording">■</button>
+        </div>
         <div class="top-bar-action">
           <button type="button" class="btn-primary btn-compact" id="topExportBtn">
             Export Pack
@@ -111,16 +119,6 @@
                 Tap
               </button>
             </div>
-
-            <button
-              type="button"
-              class="btn-secondary btn-compact"
-              id="sharedTransportBtn"
-              aria-pressed="false"
-              title="Play or stop shared session layers & pattern"
-            >
-              <span id="sharedTransportLabel">Play Session</span>
-            </button>
 
             <button
               type="button"
