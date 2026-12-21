@@ -8,6 +8,19 @@ export default defineConfig(() => {
   return {
     plugins: [
       react(),
+      // Only the production build emits the hashed module preload script.
+      {
+        name: 'precache-phaser-entry',
+        apply: 'build',
+        writeBundle(options, bundle) {
+          const worker = path.resolve(options.dir || 'dist', 'sw.js');
+          const source = fs.readFileSync(worker, 'utf8');
+          const entries = Object.values(bundle)
+            .filter(item => item.type === 'chunk' && item.isEntry)
+            .map(item => JSON.stringify('/' + item.fileName) + ',').join('');
+          fs.writeFileSync(worker, source.replace('const PRECACHE_ASSETS = [', prefix => prefix + entries));
+        },
+      },
       tailwindcss(),
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve

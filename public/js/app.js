@@ -1,3 +1,4 @@
+import { renderSketches, renderSpotlight } from './forge-view.js';
 /**
  * Phaser — Unified Creative Workspace Controller (app.js)
  * Coordinates:
@@ -2765,61 +2766,24 @@ class PhaserApp {
   }
 
   _renderForgeSketches() {
-    const list = this._getFilteredForgeSketches();
-    this.el.forgeCountLabel.textContent = `${list.length} of ${FORGE_SKETCHES.length} sketches`;
-    this.el.forgeSketchGrid.innerHTML = '';
-
-    for (const sk of list) {
-      const card = document.createElement('button');
-      card.type = 'button';
-      card.className = `sketch-card${sk.id === this.spark.forge.activeSketchId ? ' is-selected' : ''}`;
-      card.setAttribute('role', 'option');
-      card.setAttribute('aria-selected', String(sk.id === this.spark.forge.activeSketchId));
-
-      const title = document.createElement('span');
-      title.className = 'sketch-card-title';
-      title.textContent = sk.name;
-
-      const meta = document.createElement('span');
-      meta.className = 'sketch-card-meta mono-num';
-      meta.textContent = `${sk.style} · ${sk.mood} · ${sk.bpm} BPM · ${sk.key}`;
-
-      const desc = document.createElement('span');
-      desc.className = 'sketch-card-desc';
-      desc.textContent = sk.grooveNote;
-
-      card.append(title, meta, desc);
-      card.addEventListener('click', () => this._selectForgeSketch(sk));
-      this.el.forgeSketchGrid.appendChild(card);
-    }
+    renderSketches(this.el, {
+      list: this._getFilteredForgeSketches(),
+      total: FORGE_SKETCHES.length,
+      activeId: this.spark.forge.activeSketchId,
+      onSelect: sketch => this._selectForgeSketch(sketch),
+    });
   }
 
   _renderForgeActiveSpotlight() {
-    const sk = this.forgeCurrentSketch;
-    this.el.forgeActiveName.textContent = sk.name + (this.forgeVariantCounter > 0 ? ` (Var ${this.forgeVariantCounter})` : '');
-    this.el.forgeActiveMeta.textContent = `${sk.style} · ${sk.mood} · ${sk.bpm} BPM · ${sk.key}`;
-    this.el.forgeActiveGroove.textContent = sk.grooveNote;
-    this.el.forgeChordPreview.replaceChildren(...sk.chords.map(chord => {
-      const cell = document.createElement('span');
-      cell.textContent = chord.symbol;
-      return cell;
-    }));
-    this.el.forgeUndoBtn.disabled = this.forgeUndoStack.length === 0;
-
-    // Branches list
-    const branches = this.spark.forge.branches || [];
-    this.el.forgeBranchesRow.classList.toggle('is-hidden', branches.length === 0);
-    this.el.forgeBranchesList.innerHTML = '';
-    branches.forEach((br, idx) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'shortcut-btn mono-num';
-      btn.textContent = `${idx + 1}. ${br.label}`;
-      btn.addEventListener('click', () => {
-        this._applyCommittedBranchSnapshot(br.snapshot);
-        this.showToast(`Switched to branch "${br.label}"`);
-      });
-      this.el.forgeBranchesList.appendChild(btn);
+    renderSpotlight(this.el, {
+      sk: this.forgeCurrentSketch,
+      variant: this.forgeVariantCounter,
+      canUndo: this.forgeUndoStack.length > 0,
+      branches: this.spark.forge.branches || [],
+      onBranch: branch => {
+        this._applyCommittedBranchSnapshot(branch.snapshot);
+        this.showToast(`Switched to branch "${branch.label}"`);
+      },
     });
   }
 

@@ -4,7 +4,7 @@
  * so field recording works reliably with zero cellular or Wi-Fi signal.
  */
 
-const CACHE_NAME = 'phaser-field-wave2-231';
+const CACHE_NAME = 'phaser-field-wave2-240-launch1';
 const FONT_CACHE = 'phaser-fonts-v1';
 
 const PRECACHE_ASSETS = [
@@ -22,6 +22,7 @@ const PRECACHE_ASSETS = [
   '/js/midi-manager.js',
   '/js/sequencer-engine.js',
   '/js/forge-sketches.js',
+  '/js/forge-view.js',
   '/icon.svg',
   '/apple-touch-icon.png',
   '/pwa-192x192.png',
