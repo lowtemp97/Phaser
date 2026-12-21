@@ -210,19 +210,23 @@ export class InstrumentEngine {
     convolver.connect(spaceWet);
     spaceWet.connect(spaceOut);
 
-    // Master Output + safety limiter
+    // Shared instrument output. Leave headroom for live pads over Forge.
     const outputIn = ctx.createGain();
     const limiter = ctx.createDynamicsCompressor();
-    limiter.threshold.value = -3;
+    limiter.threshold.value = -8;
     limiter.knee.value = 8;
     limiter.ratio.value = 8;
-    limiter.attack.value = 0.003;
-    limiter.release.value = 0.12;
+    limiter.attack.value = 0.001;
+    limiter.release.value = 0.09;
     const masterGain = ctx.createGain();
     masterGain.gain.value = this.masterVolume;
 
     outputIn.connect(limiter);
-    limiter.connect(masterGain);
+    // Keep peaks below full scale even at the top of the instrument slider.
+    const headroom = ctx.createGain();
+    headroom.gain.value = 0.85;
+    limiter.connect(headroom);
+    headroom.connect(masterGain);
     masterGain.connect(this.destinationNode);
 
     this.graphNodes = {
