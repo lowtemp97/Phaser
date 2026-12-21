@@ -8,12 +8,12 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Phaser" />
-    <title>Phaser — Mobile Audio Capture &amp; Pre-DAW Sketchpad</title>
+    <title>Phaser — Wave 2.2</title>
     <meta
       name="description"
       content="A lightweight, human-first offline mobile capture and unified pre-DAW instrument with 4-layer lossless overdubs, playable pads and keyboard, 16-step sequencer, Numark Mixtrack II Web MIDI control, Forge musical sketches, Noodle Chart routing, and Lumen visualizer."
     />
-    <meta property="og:title" content="Phaser — Mobile Audio Capture &amp; Pre-DAW Sketchpad" />
+    <meta property="og:title" content="Phaser — Wave 2.2" />
     <meta
       property="og:description"
       content="Capture raw takes, play expressive instruments and 16-step patterns, explore 36 Forge musical sketches, and export lossless multi-stem DAW packs offline."
@@ -171,11 +171,11 @@
           <!-- Explicit iOS / Mobile AudioContext Tap-to-Unlock Bar -->
           <div class="audio-unlock-bar" id="audioUnlockBar">
             <div class="unlock-copy">
-              <span class="unlock-title">Audio Engine Locked</span>
+              <span class="unlock-title">Sound is off</span>
               <span class="unlock-sub">Tap to enable playback. Recording starts separately.</span>
             </div>
             <button type="button" class="btn-accent btn-compact" id="unlockAudioBtn">
-              Unlock Audio
+              Enable sound
             </button>
           </div>
         </section>
@@ -188,6 +188,10 @@
             <!-- Left: Transport & 4-Layer Deck -->
             <div class="workspace-stack">
               <div class="transport-deck" role="region" aria-label="Capture Transport Controls">
+                <div class="take-next">
+                  <strong id="takeGuide" role="status"></strong>
+                  <input id="partName" maxlength="28" placeholder="Name this part" aria-label="Selected layer name" autocomplete="off">
+                </div>
                 <div class="transport-primary-row">
                   <button
                     type="button"
@@ -253,7 +257,7 @@
                 <!-- Progressive Disclosure 1: Optional Vocal Effects (Messina — Bypassed by default) -->
                 <details class="studio-disclosure" id="messinaEffectsDisclosure">
                   <summary class="studio-disclosure-summary">
-                    <span>Vocal Effects · Messina Harmonizer</span>
+                    <span>Vocal harmony</span>
                     <span class="mono-num disclosure-meta" id="messinaStatusSummary">Bypassed (Dry)</span>
                   </summary>
                   <div class="studio-disclosure-body">
@@ -325,7 +329,7 @@
                 <!-- Progressive Disclosure 2: Audio Input, Calibration & Memory -->
                 <details class="studio-disclosure" id="overdubSettingsDisclosure">
                   <summary class="studio-disclosure-summary">
-                    <span>Input Source, Latency Calibration &amp; Memory</span>
+                    <span>Mic &amp; timing</span>
                     <span class="mono-num disclosure-meta" id="memoryBudgetText">0.0 MB RAM</span>
                   </summary>
                   <div class="studio-disclosure-body">
@@ -349,7 +353,7 @@
 
                     <div class="overdub-calibration-row">
                       <div class="slider-label-row">
-                        <label for="overdubOffsetSlider" class="field-label">Overdub Latency Trim</label>
+                        <label for="overdubOffsetSlider" class="field-label">Adjust overdub timing</label>
                         <span class="mono-num slider-val" id="overdubOffsetVal">35 ms</span>
                       </div>
                       <input
@@ -548,7 +552,7 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
             </section>
 
             <!-- Compact Multi-Track 16-Step Sequencer -->
-            <details class="studio-disclosure studio-disclosure-card compact-fold"><summary class="studio-disclosure-summary">Beat sequencer</summary><section class="dsp-panel" aria-label="Multi-Track 16-Step Sequencer">
+            <details class="studio-disclosure studio-disclosure-card compact-fold"><summary class="studio-disclosure-summary">Build a beat</summary><section class="dsp-panel" aria-label="Multi-Track 16-Step Sequencer">
               <div class="panel-header-row">
                 <div>
                   <h2 class="section-heading">16-Step Sequencer</h2>
@@ -590,7 +594,7 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
             </section></details>
 
             <!-- Chord Pads & Progression -->
-            <details class="studio-disclosure studio-disclosure-card compact-fold"><summary class="studio-disclosure-summary">Chords &amp; progression</summary><section class="dsp-panel" aria-label="Chord Pads and Progression">
+            <details class="studio-disclosure studio-disclosure-card compact-fold"><summary class="studio-disclosure-summary">Play chords</summary><section class="dsp-panel" aria-label="Chord Pads and Progression">
               <div class="panel-header-row">
                 <div>
                   <h2 class="section-heading">Progression</h2>
@@ -699,7 +703,7 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
                 <span class="mono-num disclosure-meta" id="forgeCountLabel">36 sketches</span>
               </div>
 
-              <details class="studio-disclosure compact-fold"><summary class="studio-disclosure-summary">Style, feel &amp; session matching</summary>
+              <details class="studio-disclosure compact-fold"><summary class="studio-disclosure-summary">Choose a style &amp; feel</summary>
               <!-- Style & Mood Filters -->
               <div class="forge-controls-grid">
                 <div class="config-field">
@@ -753,11 +757,7 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
                     </p>
                   </div>
 
-                  <div class="part-locks-group" role="group" aria-label="Part locks">
-                    <button type="button" class="kb-ctrl-btn" id="lockChordsBtn" aria-pressed="false">Lock Chords</button>
-                    <button type="button" class="kb-ctrl-btn" id="lockDrumsBtn" aria-pressed="false">Lock Drums</button>
-                    <button type="button" class="kb-ctrl-btn" id="lockBassBtn" aria-pressed="false">Lock Bass</button>
-                  </div>
+                  
                 </div>
 
                 <div class="forge-chord-preview mono-num" id="forgeChordPreview">Am7 · Fmaj7 · G7 · Em7</div>
@@ -770,7 +770,7 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
                     Shuffle
                   </button>
                   <button type="button" class="btn-secondary" id="forgeVariationBtn">
-                    Variation
+                    Try a variation
                   </button>
                   <button type="button" class="btn-primary" id="forgeKeepPartsBtn">
                     Keep parts
@@ -783,6 +783,14 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
                   </button>
                 </div>
 
+                <details class="compact-fold part-options">
+                  <summary>Keep parts fixed</summary>
+                  <div class="part-locks-group" role="group" aria-label="Part locks">
+                    <button type="button" class="kb-ctrl-btn" id="lockChordsBtn" aria-pressed="false">Lock Chords</button>
+                    <button type="button" class="kb-ctrl-btn" id="lockDrumsBtn" aria-pressed="false">Lock Drums</button>
+                    <button type="button" class="kb-ctrl-btn" id="lockBassBtn" aria-pressed="false">Lock Bass</button>
+                  </div>
+                </details>
                 <!-- Saved Branches Row -->
                 <div class="forge-branches-row is-hidden" id="forgeBranchesRow">
                   <span class="field-label">Branches:</span>
@@ -799,10 +807,10 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
             <!-- Collapsible Functional Noodle Chart Signal Router -->
             <details class="studio-disclosure studio-disclosure-card" id="noodleChartDisclosure">
               <summary class="studio-disclosure-summary">
-                <span>Noodle Chart · Live Audio Signal Routing</span>
+                <span>Toolbox · Audio routing</span>
                 <span class="mono-num disclosure-meta" id="noodleSummaryMeta">4 active cables</span>
               </summary>
-              <div class="studio-disclosure-body">
+              <div class="studio-disclosure-body"><h3 class="section-heading">Noodle Chart</h3>
                 <div class="panel-header-row">
                   <div>
                     <p class="section-sub">
@@ -997,3 +1005,4 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
     <script type="module" src="/js/app.js"></script>
   </body>
 </html>
+

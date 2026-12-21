@@ -2314,3 +2314,27 @@ button:disabled {
   .transport-btn, .record-trigger { min-height: 46px; padding: .4rem; }
   .empty-layer .layer-arm-btn { flex-wrap: wrap; }
 }
+
+/* Wave 2.2 */
+.take-next, .forge-chord-preview {
+  display: flex; align-items: center; gap: .5rem; flex-wrap: wrap;
+}
+.take-next strong { flex: 1 1 135px; color: var(--accent-lumen); font-size: .9rem; }
+#partName {
+  flex: 1 1 120px; min-width: 0; max-width: 100%; color: var(--ink-primary);
+  background: var(--bg-input); border: 1px solid var(--border-strong);
+  padding: .55rem; border-radius: var(--radius-inner); font-size: 1rem;
+}
+#partName::placeholder { color: var(--ink-secondary); }
+.forge-chord-preview span {
+  flex: 1 1 52px; text-align: center; font-size: 1.16rem;
+  padding: .55rem .15rem; background: var(--accent-lumen-soft);
+  border-radius: var(--radius-inner); color: var(--accent-lumen);
+}
+.part-options summary { cursor: pointer; padding-block: .8rem; font-size: .88rem; }
+.part-options[open] .part-locks-group { justify-content: flex-start; }
+.record-trigger[aria-pressed="false"] { color: #180d09; }
+@media (max-width: 420px) {
+  .record-trigger { gap: .28rem; font-size: .82rem; }
+  .take-next strong { font-size: .82rem; }
+}

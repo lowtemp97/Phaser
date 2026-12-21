@@ -831,6 +831,17 @@ class PhaserApp {
     this.el.newSparkBtn.addEventListener('click', () => this._createNewSpark());
 
     // Capture Controls
+    this.el.partName = document.getElementById('partName');
+    this.el.partName.addEventListener('input', () => {
+      const idx = this.armedLayerIndex;
+      this.spark.layers[idx].name = this.el.partName.value.trim() || DEFAULT_LAYER_NAMES[idx];
+      const label = this.el.layersDeck.querySelector('.is-armed .layer-title-line span');
+      if (label) label.textContent = this._partTitle(idx);
+      this._scheduleAutoSave();
+    });
+    this.el.partName.addEventListener('keydown', e => {
+      if (e.key === 'Enter') this.el.partName.blur();
+    });
     this.el.addTake = document.getElementById('addTake');
     this.el.allTakes = document.getElementById('allTakes');
     this.el.takeCount = document.getElementById('takeCount');
@@ -1533,6 +1544,10 @@ class PhaserApp {
           this._updateForgeSessionHint();
           this._updateContractInspector();
           if (!await this._persistCurrentSpark(false).catch(() => false)) return;
+          // Only advance after the take has been saved.
+          const free = this.spark.layers.findIndex(l => !l.pcmFloat32?.length);
+          if (free >= 0) this.armedLayerIndex = free;
+          this._renderLayersDeck();
           const drySuffix = layer.harmonizerApplied && layer.dryPcmFloat32 ? ' + dry safety stem' : '';
           this.showToast(`Captured Layer ${current.layerIndex + 1} (${formatTimecode(result.durationMs)}${drySuffix})`);
         } else {
@@ -1551,6 +1566,9 @@ class PhaserApp {
   async _toggleRecording() {
     if (this._activeTake) return this._stopAll();
     if (this._sessionTransitionInProgress || this._isCaptureLocked()) return;
+    const selected = this.spark.layers[this.armedLayerIndex];
+    if (selected.pcmFloat32?.length &&
+        !window.confirm(`Replace ${this._partTitle(this.armedLayerIndex)}? Recording a new take here will overwrite this part.`)) return;
     const mode = this.transport.mode === 'preview' ? null : this.transport.mode;
     this._silence();
     const take = {
@@ -1702,14 +1720,24 @@ class PhaserApp {
     this.showToast(`Layer ${next + 1} ready. Tap Record to overdub.`);
   }
 
+  _partTitle(idx) {
+    const layer = this.spark.layers[idx];
+    return layer.name === DEFAULT_LAYER_NAMES[idx] ? `Layer ${idx + 1}` : `${idx + 1}. ${layer.name}`;
+  }
+
   _recordLabel() {
     const n = this.armedLayerIndex + 1;
-    return this.spark.layers[n - 1]?.pcmFloat32?.length ? `Replace ${n}` : `Record ${n}`;
+    return this.spark.layers[n - 1]?.pcmFloat32?.length ? `Replace ${n}` : this._hasAnyRecordedLayer() ? `Overdub ${n}` : `Record ${n}`;
   }
 
   _renderLayersDeck() {
     const used = this.spark.layers.filter(layer => layer.pcmFloat32?.length).length;
     const armed = this.spark.layers[this.armedLayerIndex];
+    const next = this.armedLayerIndex + 1;
+    document.getElementById('takeGuide').textContent = armed.pcmFloat32?.length
+      ? used === this.spark.layers.length ? 'All layers full · ' + next + ' selected' : 'Layer ' + next + ' selected'
+      : used ? 'Add a part · Layer ' + next : 'First take · Layer ' + next;
+    this.el.partName.value = armed.name === DEFAULT_LAYER_NAMES[next - 1] ? '' : armed.name;
     this.el.takeCount.textContent = `Layers · ${used}/${this.spark.layers.length}`;
     this.el.addTake.hidden = !armed?.pcmFloat32?.length || used === this.spark.layers.length;
     this.el.allTakes.hidden = used === this.spark.layers.length;
@@ -1734,7 +1762,7 @@ class PhaserApp {
       const titleLine = document.createElement('span');
       titleLine.className = 'layer-title-line';
       const nameSpan = document.createElement('span');
-      nameSpan.textContent = layer.name === DEFAULT_LAYER_NAMES[idx] ? `Layer ${idx + 1}` : `${idx + 1}. ${layer.name}`;
+      nameSpan.textContent = this._partTitle(idx);
       titleLine.appendChild(nameSpan);
       if (idx === this.armedLayerIndex) {
         const armedTag = document.createElement('span');
@@ -2771,7 +2799,11 @@ class PhaserApp {
     this.el.forgeActiveName.textContent = sk.name + (this.forgeVariantCounter > 0 ? ` (Var ${this.forgeVariantCounter})` : '');
     this.el.forgeActiveMeta.textContent = `${sk.style} · ${sk.mood} · ${sk.bpm} BPM · ${sk.key}`;
     this.el.forgeActiveGroove.textContent = sk.grooveNote;
-    this.el.forgeChordPreview.textContent = sk.chords.map((c) => c.symbol).join('  ·  ');
+    this.el.forgeChordPreview.replaceChildren(...sk.chords.map(chord => {
+      const cell = document.createElement('span');
+      cell.textContent = chord.symbol;
+      return cell;
+    }));
     this.el.forgeUndoBtn.disabled = this.forgeUndoStack.length === 0;
 
     // Branches list
@@ -3512,6 +3544,7 @@ class PhaserApp {
       hummedNotes: Array.isArray(record.hummedNotes) ? record.hummedNotes : [],
       layers: restoredLayers,
     };
+    this.armedLayerIndex = Math.max(0, restoredLayers.findIndex(l => !l.pcmFloat32?.length));
 
     this._resetRevisions();
     this.el.autoSaveStatus.textContent = 'Saved in IndexedDB';
