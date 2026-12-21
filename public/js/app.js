@@ -45,6 +45,7 @@ import {
   createMusicalVariation,
 } from './forge-sketches.js';
 import {
+  DEFAULT_LAYER_NAMES,
   PhaserStore,
   buildChordsMidiBytes,
   buildDawNotesText,
@@ -830,6 +831,14 @@ class PhaserApp {
     this.el.newSparkBtn.addEventListener('click', () => this._createNewSpark());
 
     // Capture Controls
+    this.el.addTake = document.getElementById('addTake');
+    this.el.allTakes = document.getElementById('allTakes');
+    this.el.takeCount = document.getElementById('takeCount');
+    this.el.addTake.addEventListener('click', () => this._armOverdub());
+    this.el.allTakes.addEventListener('click', () => {
+      this.showEmptyLayers = !this.showEmptyLayers;
+      this._renderLayersDeck();
+    });
     this.el.recordBtn.addEventListener('click', () => this._toggleRecording());
     this.el.playTakeBtn.addEventListener('click', () => this._toggleAudioMixPlayback());
     this.el.countInToggleBtn.addEventListener('click', () => {
@@ -1422,9 +1431,10 @@ class PhaserApp {
       this.lumen.setRecording(state.recording);
       this.el.lumenStage.classList.toggle('is-recording', state.recording);
       this.el.recordBtn.setAttribute('aria-pressed', String(state.recording));
+      this.el.recordBtn.setAttribute('aria-label', state.recording ? 'Stop recording' : this._recordLabel());
       this.el.recordBtnLabel.textContent = state.recording
         ? `Stop L${this.armedLayerIndex + 1}`
-        : `Rec Layer ${this.armedLayerIndex + 1}`;
+        : this._recordLabel();
     }
   }
 
@@ -1473,7 +1483,7 @@ class PhaserApp {
     if (current?.state === 'counting') {
       this._activeTake = null;
       this.engine.cancelCountIn();
-      this.el.recordBtnLabel.textContent = `Rec Layer ${this.armedLayerIndex + 1}`;
+      this.el.recordBtnLabel.textContent = this._recordLabel();
       this._syncSharedTransportButton();
       this.showToast('Count-in cancelled');
       return;
@@ -1598,7 +1608,7 @@ class PhaserApp {
       help.hidden = false;
     } finally {
       if (this._activeTake === take && take.state !== 'recording') {
-        this.el.recordBtnLabel.textContent = `Rec Layer ${this.armedLayerIndex + 1}`;
+        this.el.recordBtnLabel.textContent = this._recordLabel();
         this._activeTake = null;
         this._syncSharedTransportButton();
       }
@@ -1682,12 +1692,36 @@ class PhaserApp {
     }, 3200);
   }
 
+  _armOverdub() {
+    if (this._isCaptureLocked() || this._sessionTransitionInProgress) return;
+    const next = this.spark.layers.findIndex(layer => !layer.pcmFloat32?.length);
+    if (next < 0) return;
+    this.armedLayerIndex = next;
+    this._renderLayersDeck();
+    this.el.recordBtn.focus({ preventScroll: true });
+    this.showToast(`Layer ${next + 1} ready. Tap Record to overdub.`);
+  }
+
+  _recordLabel() {
+    const n = this.armedLayerIndex + 1;
+    return this.spark.layers[n - 1]?.pcmFloat32?.length ? `Replace ${n}` : `Record ${n}`;
+  }
+
   _renderLayersDeck() {
+    const used = this.spark.layers.filter(layer => layer.pcmFloat32?.length).length;
+    const armed = this.spark.layers[this.armedLayerIndex];
+    this.el.takeCount.textContent = `Layers · ${used}/${this.spark.layers.length}`;
+    this.el.addTake.hidden = !armed?.pcmFloat32?.length || used === this.spark.layers.length;
+    this.el.allTakes.hidden = used === this.spark.layers.length;
+    this.el.allTakes.textContent = this.showEmptyLayers ? 'Collapse' : 'Show all';
+    this.el.allTakes.setAttribute('aria-expanded', String(Boolean(this.showEmptyLayers)));
     this.el.layersDeck.innerHTML = '';
 
     this.spark.layers.forEach((layer, idx) => {
+      const empty = !layer.pcmFloat32?.length;
+      if (empty && !this.showEmptyLayers && idx !== this.armedLayerIndex) return;
       const row = document.createElement('div');
-      row.className = 'layer-row';
+      row.className = empty ? 'layer-row empty-layer' : 'layer-row';
       row.setAttribute('role', 'listitem');
       if (idx === this.armedLayerIndex) row.classList.add('is-armed');
       if (layer.muted) row.classList.add('is-muted');
@@ -1700,12 +1734,12 @@ class PhaserApp {
       const titleLine = document.createElement('span');
       titleLine.className = 'layer-title-line';
       const nameSpan = document.createElement('span');
-      nameSpan.textContent = `${idx + 1}. ${layer.name}`;
+      nameSpan.textContent = layer.name === DEFAULT_LAYER_NAMES[idx] ? `Layer ${idx + 1}` : `${idx + 1}. ${layer.name}`;
       titleLine.appendChild(nameSpan);
       if (idx === this.armedLayerIndex) {
         const armedTag = document.createElement('span');
         armedTag.className = 'layer-arm-tag';
-        armedTag.textContent = 'Armed';
+        armedTag.textContent = 'Selected';
         titleLine.appendChild(armedTag);
       }
 
@@ -1715,7 +1749,7 @@ class PhaserApp {
         const dryNote = layer.harmonizerApplied && layer.dryPcmFloat32 ? ' · +Dry' : '';
         subLine.textContent = `${formatTimecode(layer.durationMs)} · ${layer.bitDepth}-bit${dryNote}`;
       } else {
-        subLine.textContent = idx === 0 ? 'Lead anchor · Empty' : 'Overdub slot · Empty';
+        subLine.textContent = idx !== this.armedLayerIndex ? 'Tap to select' : used ? 'Ready to overdub' : 'Ready to record';
       }
 
       armBtn.append(titleLine, subLine);
@@ -1723,7 +1757,7 @@ class PhaserApp {
         if (this._isCaptureLocked()) return;
         this.armedLayerIndex = idx;
         if (!this.engine.isRecording) {
-          this.el.recordBtnLabel.textContent = `Rec Layer ${idx + 1}`;
+          this.el.recordBtnLabel.textContent = this._recordLabel();
         }
         this._renderLayersDeck();
       });
@@ -1817,14 +1851,19 @@ class PhaserApp {
         );
       });
 
+      muteBtn.setAttribute('aria-label', muteBtn.title);
+      soloBtn.setAttribute('aria-label', soloBtn.title);
+      muteBtn.setAttribute('aria-pressed', String(Boolean(layer.muted)));
+      soloBtn.setAttribute('aria-pressed', String(Boolean(layer.solo)));
       controls.append(muteBtn, soloBtn, gainSlider, clearBtn);
       row.append(armBtn, waveWrap, controls);
       this.el.layersDeck.appendChild(row);
     });
 
+    this.el.recordBtn.setAttribute('aria-label', this.engine.isRecording ? 'Stop recording' : this._recordLabel());
     this.el.playTakeBtn.disabled = !this._hasAnyRecordedLayer();
     if (!this.engine.isRecording && !this.engine.isCountingIn) {
-      this.el.recordBtnLabel.textContent = `Rec Layer ${this.armedLayerIndex + 1}`;
+      this.el.recordBtnLabel.textContent = this._recordLabel();
     }
   }
 

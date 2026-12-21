@@ -33,7 +33,7 @@ const js = `(() => {
   const notice = document.getElementById('mobileStatus');
   function report(error) {
     notice.hidden = false;
-    notice.textContent = 'Phaser 2.0.3 · ' + String(error?.message || error || 'Startup failed').slice(0,180);
+    notice.textContent = 'Phaser 2.1.0 · ' + String(error?.message || error || 'Startup failed').slice(0,180);
   }
   window.addEventListener('error', event => report(event.error || event.message));
   window.addEventListener('unhandledrejection', event => report(event.reason));
@@ -43,7 +43,7 @@ const js = `(() => {
 const html = read('index.html')
   .replace(/<link\b[^>]*>/g, '')
   .replace('</head>', () => '<style>' + read('public/css/styles.css') + '</style></head>')
-  .replace('<body>', '<body><div id="mobileStatus" role="status" style="position:sticky;top:0;z-index:99;background:#392b25;color:#fff;padding:10px">Opening Phaser 2.0.3… If this stays here, open the downloaded HTML in a browser with JavaScript enabled.</div>')
+  .replace('<body>', '<body><div id="mobileStatus" role="status" style="position:sticky;top:0;z-index:99;background:#392b25;color:#fff;padding:10px">Opening Phaser 2.1.0… If this stays here, open the downloaded HTML in a browser with JavaScript enabled.</div>')
   .replace('<script type="module" src="/js/app.js"></script>', () => '<script>' + js + '</script>');
 if (!html.includes(js)) throw new Error('Missing app entry point');
-writeFileSync('Phaser-Wave-2.0.3.html', html);
+writeFileSync('Phaser-Wave-2.1.0.html', html);

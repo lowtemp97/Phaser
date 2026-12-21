@@ -2266,3 +2266,51 @@ button:disabled {
   .top-bar .brand-wordmark { font-size: 1.1rem; }
   #sharedTransportBtn { min-width: 5.7rem; }
 }
+
+/* Keep the playing surface close to the transport on smaller screens. */
+.unified-main, .workspace-two-col, .workspace-stack { gap: .75rem; }
+.unified-main { padding-top: .75rem; }
+.shared-session-bar { gap: .45rem; align-items: center; }
+.session-identity { flex-basis: 200px; }
+.spark-title-input { font-size: 1.18rem; }
+.spark-meta-line > :nth-child(-n+4) { display: none; }
+.lumen-stage[data-lumen-size="stage"] { height: clamp(138px, 18vh, 176px); }
+.unlock-sub { display: none; }
+.audio-unlock-bar { padding: .35rem .6rem; }
+.transport-deck, .dsp-panel, .studio-disclosure-card { padding: .8rem; gap: .7rem; }
+.section-heading { font-size: 1rem; }
+.take-strip { display: flex; align-items: center; gap: .55rem; font-size: .85rem; }
+.take-strip strong { margin-right: auto; }
+.take-strip button { min-height: 42px; }
+.take-strip [hidden], .empty-layer .layer-controls, .empty-layer .layer-wave { display: none; }
+.empty-layer .layer-arm-btn { grid-column: 1 / -1; flex-direction: row; align-items: center; justify-content: space-between; }
+.layer-row { padding: .3rem .1rem; gap: .35rem; }
+.layer-mini-btn { min-width: 38px; min-height: 40px; }
+.layer-row.is-armed { border-left: 3px solid var(--accent-record); }
+.layer-gain-slider { min-width: 0; }
+.layer-title-line > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.compact-fold > summary { min-height: 44px; }
+.compact-fold[open] > summary { color: var(--accent-lumen); margin-bottom: .6rem; }
+.compact-fold > .dsp-panel { border: none; padding: 0; }
+.compact-fold .category-bar, .compact-fold .forge-controls-grid { margin-bottom: .65rem; }
+.compact-fold.studio-disclosure-card { padding-block: .25rem; }
+.compact-fold.studio-disclosure-card[open] { padding-bottom: .85rem; }
+@media (max-width: 959px) {
+  .lyrics-editor { min-height: 100px; height: 110px; }
+  .unified-main { padding-inline: .65rem; }
+  .session-quick-controls { gap: .3rem; }
+  .transport-primary-row { gap: .4rem; }
+}
+@media (max-width: 639px) {
+  .transport-deck, .dsp-panel { padding: .6rem; gap: .5rem; }
+  .layer-row { grid-template-columns: minmax(120px, 1fr) minmax(60px, .7fr); }
+  .layer-controls { grid-column: 1 / -1; }
+  .take-strip { gap: .2rem; }
+  .take-strip button { padding-inline: .4rem; font-size: .77rem; }
+  .session-identity { flex: 1 0 100%; display: flex; align-items: center; }
+  .spark-meta-line { display: none; }
+  .lumen-stage[data-lumen-size="stage"] { height: 154px; }
+  .session-quick-controls { width: 100%; justify-content: space-between; }
+  .transport-btn, .record-trigger { min-height: 46px; padding: .4rem; }
+  .empty-layer .layer-arm-btn { flex-wrap: wrap; }
+}

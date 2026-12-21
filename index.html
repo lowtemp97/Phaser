@@ -243,7 +243,11 @@
                 </div>
 
                 <p hidden role="alert" id="captureHelp" style="color:var(--accent-lumen);line-height:1.5"></p>
-                <!-- 4-Layer Synchronized Overdub Deck -->
+                <div class="take-strip">
+                  <strong id="takeCount">Layers</strong>
+                  <button type="button" class="btn-accent btn-compact" id="addTake" hidden>+ Overdub</button>
+                  <button type="button" class="btn-text" id="allTakes" aria-expanded="false" aria-controls="layersDeck">Show all</button>
+                </div>
                 <div class="layers-deck" id="layersDeck" role="list" aria-label="4 audio overdub layers"></div>
 
                 <!-- Progressive Disclosure 1: Optional Vocal Effects (Messina — Bypassed by default) -->
@@ -378,10 +382,7 @@
               <section class="dsp-panel" aria-label="Lyrics and Arrangement Notes">
                 <div class="panel-header-row">
                   <div>
-                    <h2 class="section-heading">Lyrics &amp; Session Notes</h2>
-                    <p class="section-sub">
-                      Capture phrases and arrangement cues alongside your takes.
-                    </p>
+                    <h2 class="section-heading">Lyrics &amp; notes</h2>
                   </div>
                   <div class="inline-action-group">
                     <button type="button" class="btn-text" id="insertMarkerBtn">+ Time</button>
@@ -426,7 +427,7 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
             <section class="dsp-panel" aria-label="Instrument Browser and Quick Controls">
               <div class="panel-header-row">
                 <div>
-                  <h2 class="section-heading">Play Instruments</h2>
+                  <h2 class="section-heading">Instrument</h2>
                   <p class="section-sub" id="activeInstrumentDesc">
                     Warm EP · Studio tine electric piano
                   </p>
@@ -452,12 +453,15 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
                 </div>
               </div>
 
+              <details class="studio-disclosure compact-fold"><summary class="studio-disclosure-summary">Change instrument</summary>
               <!-- Instrument Category Filter -->
               <div class="category-bar" id="instrumentCategoryBar" role="group" aria-label="Instrument categories"></div>
 
               <!-- Selectable Instrument Grid -->
               <div class="instrument-grid" id="instrumentGrid" role="listbox" aria-label="Available instruments"></div>
 
+              </details>
+              <details class="studio-disclosure compact-fold"><summary class="studio-disclosure-summary">Tone, echo &amp; level</summary>
               <!-- Quick Musical Tone Controls -->
               <div class="dsp-sliders-grid dsp-sliders-3">
                 <div class="slider-control">
@@ -484,15 +488,16 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
                   <input type="range" id="playVolumeSlider" min="0" max="100" step="1" value="88" class="studio-slider" />
                 </div>
               </div>
+            </details>
             </section>
 
-            <!-- 8 Expressive Performance Pads + Playable MIDI Keyboard -->
+            <!-- Pads &amp; keys + Playable MIDI Keyboard -->
             <section class="dsp-panel" aria-label="Performance Pads and Playable Keyboard">
               <div class="panel-header-row">
                 <div>
-                  <h2 class="section-heading">8 Expressive Performance Pads</h2>
+                  <h2 class="section-heading">Pads &amp; keys</h2>
                   <p class="section-sub" id="padsModeCaption">
-                    Multi-touch velocity pads · Tap lower on pad for harder hit · Maps directly to Numark Mixtrack II Ch 1 pads.
+                    Tap lower for a harder hit.
                   </p>
                 </div>
                 <span class="mono-num disclosure-meta" id="padsInstrumentBadge">Melodic Scale</span>
@@ -543,12 +548,12 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
             </section>
 
             <!-- Compact Multi-Track 16-Step Sequencer -->
-            <section class="dsp-panel" aria-label="Multi-Track 16-Step Sequencer">
+            <details class="studio-disclosure studio-disclosure-card compact-fold"><summary class="studio-disclosure-summary">Beat sequencer</summary><section class="dsp-panel" aria-label="Multi-Track 16-Step Sequencer">
               <div class="panel-header-row">
                 <div>
                   <h2 class="section-heading">16-Step Sequencer</h2>
                   <p class="section-sub">
-                    Tap any step to cycle Off / Hit / Accent with live audition. Exports real <span class="mono-num">.mid</span>.
+                    Tap to cycle through rest, hit and accent.
                   </p>
                 </div>
                 <div class="inline-action-group">
@@ -582,15 +587,15 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
               </div>
 
               <div class="seq-tracks-list" id="seqTracksList" role="grid" aria-label="Sequencer tracks"></div>
-            </section>
+            </section></details>
 
             <!-- Chord Pads & Progression -->
-            <section class="dsp-panel" aria-label="Chord Pads and Progression">
+            <details class="studio-disclosure studio-disclosure-card compact-fold"><summary class="studio-disclosure-summary">Chords &amp; progression</summary><section class="dsp-panel" aria-label="Chord Pads and Progression">
               <div class="panel-header-row">
                 <div>
-                  <h2 class="section-heading">Chord Pads &amp; Session Progression</h2>
+                  <h2 class="section-heading">Progression</h2>
                   <p class="section-sub">
-                    Tap chords to audition, build your progression, and steer Messina or Forge accompaniment.
+                    Tap a chord to hear it and add it.
                   </p>
                 </div>
                 <div class="inline-action-group">
@@ -611,7 +616,7 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
                 <div class="rhythm-grid" id="rhythmGrid" aria-label="16-step captured rhythm grid"></div>
                 <p class="rhythm-caption mono-num" id="rhythmSummary">0/16 steps active</p>
               </div>
-            </section>
+            </section></details>
 
             <!-- Collapsible Standalone Hardware MIDI & Numark Mixtrack II Drawer -->
             <details class="studio-disclosure studio-disclosure-card" id="midiControllerDisclosure">
@@ -686,14 +691,15 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
             <section class="dsp-panel" aria-label="Forge Musical Sketch Controls">
               <div class="panel-header-row">
                 <div>
-                  <h2 class="section-heading">Forge Musical Sketches</h2>
+                  <h2 class="section-heading">Sketches</h2>
                   <p class="section-sub">
-                    36 distinct playable arrangements. Preview freely without overwriting your takes, lock favorite parts, and send straight to Play.
+                    Listen first. Open a sketch in Play to edit it.
                   </p>
                 </div>
                 <span class="mono-num disclosure-meta" id="forgeCountLabel">36 sketches</span>
               </div>
 
+              <details class="studio-disclosure compact-fold"><summary class="studio-disclosure-summary">Style, feel &amp; session matching</summary>
               <!-- Style & Mood Filters -->
               <div class="forge-controls-grid">
                 <div class="config-field">
@@ -733,6 +739,7 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
                 </button>
               </div>
 
+              </details>
               <!-- Active Sketch Spotlight + Part Locks + Primary Actions -->
               <div class="forge-active-card" id="forgeActiveCard">
                 <div class="forge-active-top">
@@ -760,10 +767,10 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
                     Listen
                   </button>
                   <button type="button" class="btn-secondary" id="forgeCreateBtn">
-                    Create
+                    Shuffle
                   </button>
                   <button type="button" class="btn-secondary" id="forgeVariationBtn">
-                    Try a variation
+                    Variation
                   </button>
                   <button type="button" class="btn-primary" id="forgeKeepPartsBtn">
                     Keep parts
@@ -783,8 +790,10 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
                 </div>
               </div>
 
+              <details class="studio-disclosure compact-fold"><summary class="studio-disclosure-summary">Browse sketches</summary>
               <!-- Selectable 36-Sketch Grid -->
               <div class="forge-sketch-grid" id="forgeSketchGrid" role="listbox" aria-label="Forge musical sketches"></div>
+            </details>
             </section>
 
             <!-- Collapsible Functional Noodle Chart Signal Router -->
