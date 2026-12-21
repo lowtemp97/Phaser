@@ -1,3 +1,5 @@
+import { TONICS } from './key-estimator.js';
+import { KeyHint } from './key-hint.js';
 import { renderSketches, renderSpotlight } from './forge-view.js';
 /**
  * Phaser — Unified Creative Workspace Controller (app.js)
@@ -77,6 +79,13 @@ const KEY_ROOTS = {
   'Eb Major': { root: 51, minor: false },
   'Bb Major': { root: 46, minor: false },
 };
+
+for (const [i, note] of TONICS.entries()) {
+  const root = i > 3 ? 36+i : 48+i;
+  KEY_ROOTS[note+' Major'] ??= {root,minor:false};
+  KEY_ROOTS[note+' Minor'] ??= {root,minor:true};
+  KEY_ROOTS[note+' Mixolydian'] = {root,minor:false,mixolydian:true};
+}
 
 const INSTRUMENT_CATEGORIES = ['All', 'Plucks', 'Warm Keys', 'Basses', 'Pads', 'Leads', 'Percussion', 'Textures'];
 
@@ -162,6 +171,11 @@ function getKeyChords(keyName) {
         { roman: 'VII', offset: 10, intervals: [0, 4, 7, 14], suffix: 'add9' },
       ];
 
+  if (cfg.mixolydian) {
+    defs[0] = { roman: 'I', offset: 0, intervals: [0,4,7,10], suffix: '7' };
+    defs[2] = { roman: '♭VII', offset: 10, intervals: [0,4,7], suffix: '' };
+    defs[4] = { roman: 'v', offset: 7, intervals: [0,3,7,10], suffix: 'm7' };
+  }
   return defs.map((d) => {
     const base = r + d.offset;
     const midi = d.intervals.map((iv) => base + iv);
@@ -180,6 +194,7 @@ function getKeyScaleMidiNotes(keyName, baseOctave = 3) {
   const pitchClass = ((cfg.root % 12) + 12) % 12;
   const startMidi = (baseOctave + 1) * 12 + pitchClass;
   const intervals = cfg.minor ? [0, 2, 3, 5, 7, 8, 10, 12] : [0, 2, 4, 5, 7, 9, 11, 12];
+  if (cfg.mixolydian) intervals[6] = 10;
   return intervals.map((iv) => Math.max(24, Math.min(96, startMidi + iv)));
 }
 
@@ -797,8 +812,30 @@ class PhaserApp {
       this._scheduleAutoSave();
     });
 
+    for (const key of Object.keys(KEY_ROOTS)) {
+      if (![...this.el.keySelect.options].some(o => o.value === key)) {
+        this.el.keySelect.add(new Option(key,key));
+      }
+    }
+    this.keyHint = new KeyHint(document.getElementById('keyHint'),
+      () => this._isCaptureLocked() || this._sessionTransitionInProgress,
+      key => {
+        // Unlike the manual preset selector, keep the player's existing chart.
+        this.spark.key = key;
+        this.el.keySelect.value = key;
+        this._renderChordPads();
+        this._renderPerformancePads();
+        this._updateForgeSessionHint();
+        if (this.forgeMatchSession) this._refreshForgeSketchWithAdaptation();
+        this._updateHeaderMeta();
+        this._updateContractInspector();
+        this._scheduleAutoSave();
+        this._refreshKeyHint();
+        this.showToast(key+' · Kept your chords and audio');
+      });
     this.el.keySelect.addEventListener('change', () => {
       this.spark.key = this.el.keySelect.value;
+      this._refreshKeyHint();
       const chords = getKeyChords(this.spark.key);
       this.spark.activeChord = chords[0];
       this.spark.progression = [chords[0], chords[5], chords[3], chords[4]];
@@ -1546,6 +1583,7 @@ class PhaserApp {
           if (free >= 0) this.armedLayerIndex = free;
           this._renderLayersDeck();
           const drySuffix = layer.harmonizerApplied && layer.dryPcmFloat32 ? ' + dry safety stem' : '';
+          this.keyHint?.update(this.spark.layers, current.layerIndex, this.spark.key);
           this.showToast(`Captured Layer ${current.layerIndex + 1} (${formatTimecode(result.durationMs)}${drySuffix})`);
         } else {
           this.showToast('No audio samples captured — check microphone input and try again.');
@@ -1727,7 +1765,12 @@ class PhaserApp {
     return this.spark.layers[n - 1]?.pcmFloat32?.length ? `Replace ${n}` : this._hasAnyRecordedLayer() ? `Overdub ${n}` : `Record ${n}`;
   }
 
+  _refreshKeyHint() {
+    this.keyHint?.update(this.spark.layers, this.armedLayerIndex, this.spark.key);
+  }
+
   _renderLayersDeck() {
+    this._refreshKeyHint();
     const used = this.spark.layers.filter(layer => layer.pcmFloat32?.length).length;
     const armed = this.spark.layers[this.armedLayerIndex];
     const next = this.armedLayerIndex + 1;
@@ -2833,6 +2876,7 @@ class PhaserApp {
     this.spark.key = snap.key;
     this.spark.bpm = snap.bpm;
     this.el.keySelect.value = snap.key;
+    this._refreshKeyHint();
     this.el.bpmInput.value = String(snap.bpm);
     this.spark.progression = snap.progression;
     if (snap.progression[0]) this._applyActiveChord(snap.progression[0], false);
@@ -2864,6 +2908,7 @@ class PhaserApp {
       if (KEY_ROOTS[sk.key]) {
         this.spark.key = sk.key;
         this.el.keySelect.value = sk.key;
+        this._refreshKeyHint();
       }
       this.spark.bpm = sk.bpm;
       this.el.bpmInput.value = String(sk.bpm);

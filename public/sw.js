@@ -4,7 +4,7 @@
  * so field recording works reliably with zero cellular or Wi-Fi signal.
  */
 
-const CACHE_NAME = 'phaser-field-wave2-240-hygiene1';
+const CACHE_NAME = 'phaser-field-wave2-250-key1';
 const FONT_CACHE = 'phaser-fonts-v1';
 
 const PRECACHE_ASSETS = [
@@ -13,6 +13,8 @@ const PRECACHE_ASSETS = [
   '/manifest.webmanifest',
   '/css/styles.css',
   '/js/app.js',
+  '/js/key-hint.js',
+  '/js/key-estimator.js',
   '/js/transport.js',
   '/js/capture-engine.js',
   '/js/dsp-worklet.js',
