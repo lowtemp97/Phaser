@@ -402,7 +402,6 @@ class PhaserApp {
       exportMidiBtn: document.getElementById('exportMidiBtn'),
       exportPatternMidiBtn: document.getElementById('exportPatternMidiBtn'),
       exportJsonBtn: document.getElementById('exportJsonBtn'),
-      exportSourceZipBtn: document.getElementById('exportSourceZipBtn'),
       manifestByteSize: document.getElementById('manifestByteSize'),
       contractJsonPreview: document.getElementById('contractJsonPreview'),
 
@@ -1210,9 +1209,6 @@ class PhaserApp {
     this.el.exportMidiBtn.addEventListener('click', () => this._exportMidi());
     this.el.exportPatternMidiBtn.addEventListener('click', () => this._exportSequencerMidi());
     this.el.exportJsonBtn.addEventListener('click', () => this._exportJson());
-    if (this.el.exportSourceZipBtn) {
-      this.el.exportSourceZipBtn.addEventListener('click', () => this._downloadSourceBundle());
-    }
     this.el.copyContractBtn.addEventListener('click', () => this._copyContractJson());
 
     // QWERTY Playable Keyboard + Global Release Safety
@@ -3742,18 +3738,6 @@ class PhaserApp {
       `${slug}.phaser.json`
     );
     this.showToast(`Downloaded Contract v${manifest.schemaVersion} JSON`);
-  }
-
-  async _downloadSourceBundle() {
-    try {
-      const res = await fetch('/phaser-source-bundle.zip', { cache: 'no-store' });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const blob = await res.blob();
-      this._triggerDownload(blob, 'phaser-source-bundle.zip');
-      this.showToast('Downloaded phaser-source-bundle.zip');
-    } catch (err) {
-      this.showToast(`Source zip download failed: ${err.message}`);
-    }
   }
 
   async _copyContractJson() {
