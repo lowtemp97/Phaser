@@ -1,13 +1,11 @@
 /**
- * Phaser — Phase 2 Capture, 4-Layer Overdub & Web MIDI Engine (capture-engine.js)
- * Zero-dependency Web Audio & Web MIDI layer:
+ * Phaser — Capture & 4-Layer Overdub Engine (capture-engine.js)
+ * Zero-dependency Web Audio capture layer:
  *  - Device enumeration (USB audio interfaces + mobile microphones)
  *  - Raw audio flags (echoCancellation: false, noiseSuppression: false, autoGainControl: false)
  *  - Platform MIME negotiation: iOS (audio/mp4) & Android (audio/webm;codecs=opus)
  *  - Explicit iOS AudioContext user-gesture unlock
  *  - 4-layer synchronized playback & latency-compensated overdub recording with optional count-in
- *  - Live Web MIDI API support (Numark & USB-C class-compliant controllers: live chord steering,
- *    CC parameter mapping, hot-plug detection, and universal MIDI Learn)
  */
 
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -82,8 +80,6 @@ export class CaptureEngine {
     this.onDevicesChanged = callbacks.onDevicesChanged || (() => {});
     this.onStateChange = callbacks.onStateChange || (() => {});
     this.onError = callbacks.onError || (() => {});
-    this.onMidiDevicesChanged = callbacks.onMidiDevicesChanged || (() => {});
-    this.onMidiEvent = callbacks.onMidiEvent || (() => {});
 
     this.audioCtx = null;
     this.workletNode = null;
@@ -118,15 +114,6 @@ export class CaptureEngine {
     this.activeLayerSources = []; // [{ index, source, gainNode }]
     this.isPlaying = false;
     this.countInTimers = [];
-
-    // Web MIDI API state (Numark & USB-C class-compliant controllers)
-    this.midiAccess = null;
-    this.midiConnected = false;
-    this.midiInputs = [];
-    this.heldMidiNotes = new Set();
-
-    // Built-in polyphonic Web Audio MIDI synth voices (Map<midi, { oscs, gain, filter }>)
-    this.activeSynthVoices = new Map();
 
     // Current DSP parameters (Messina bypassed by default per human-first capture spec)
     this.dspParams = {
@@ -222,205 +209,6 @@ export class CaptureEngine {
       this.workletNode.port.onmessage = (event) => this._handleWorkletMessage(event.data);
       this.workletNode.port.postMessage({ type: 'set-params', ...this.dspParams });
       if (this.lastChord) this.workletNode.port.postMessage(this.lastChord);
-    }
-
-  }
-
-  /**
-   * Connects Web MIDI API (Numark controllers, USB-C keyboards, class-compliant MIDI hardware).
-   */
-  async connectMidi() {
-    if (typeof navigator === 'undefined' || typeof navigator.requestMIDIAccess !== 'function') {
-      throw new Error('Web MIDI API is not supported in this browser (try Chrome, Edge, or Desktop Safari with MIDI).');
-    }
-
-    const access = await navigator.requestMIDIAccess({ sysex: false });
-    this.midiAccess = access;
-    this.midiConnected = true;
-
-    const bindInputs = () => {
-      this.midiInputs = [];
-      for (const input of access.inputs.values()) {
-        this.midiInputs.push({
-          id: input.id,
-          name: input.name || 'USB MIDI Controller',
-          manufacturer: input.manufacturer || '',
-          state: input.state,
-        });
-        input.onmidimessage = (evt) => this._handleMidiMessage(evt, input.name || 'MIDI');
-      }
-      this.onMidiDevicesChanged([...this.midiInputs]);
-    };
-
-    access.onstatechange = () => bindInputs();
-    bindInputs();
-    return [...this.midiInputs];
-  }
-
-  _handleMidiMessage(event, deviceName) {
-    const data = event.data;
-    if (!data || data.length < 2) return;
-
-    const status = data[0] & 0xf0;
-    const channel = (data[0] & 0x0f) + 1;
-    const d1 = data[1];
-    const d2 = data.length > 2 ? data[2] : 0;
-
-    // Note On (velocity > 0)
-    if (status === 0x90 && d2 > 0) {
-      this.heldMidiNotes.add(d1);
-      const chordMidi = buildFourVoiceMidiFromHeld(this.heldMidiNotes);
-      this.onMidiEvent({
-        kind: 'note-on',
-        deviceName,
-        channel,
-        note: d1,
-        noteName: midiToNoteName(d1),
-        velocity: d2,
-        chordMidi,
-        chordFreqs: chordMidi ? chordMidi.map(midiToFreq) : null,
-      });
-      return;
-    }
-
-    // Note Off (or Note On vel 0)
-    if (status === 0x80 || (status === 0x90 && d2 === 0)) {
-      this.heldMidiNotes.delete(d1);
-      this.onMidiEvent({
-        kind: 'note-off',
-        deviceName,
-        channel,
-        note: d1,
-        noteName: midiToNoteName(d1),
-        heldCount: this.heldMidiNotes.size,
-      });
-      return;
-    }
-
-    // Control Change (Numark faders, knobs, crossfader, filter dials)
-    if (status === 0xb0) {
-      this.onMidiEvent({
-        kind: 'cc',
-        deviceName,
-        channel,
-        cc: d1,
-        value: d2,
-        norm: d2 / 127,
-      });
-      return;
-    }
-
-    // Pitch Bend (expressive tape warble / pitch modulation)
-    if (status === 0xe0) {
-      const bend14 = ((d2 << 7) | d1) - 8192;
-      this.onMidiEvent({
-        kind: 'pitch-bend',
-        deviceName,
-        channel,
-        norm: bend14 / 8192,
-      });
-    }
-  }
-
-  /**
-   * Plays a polyphonic note on the built-in Web Audio MIDI synth (Warm EP, Choir Pad, Soft Bell).
-   * Routed cleanly through AnalyserNode so played notes animate live on Lumen.
-   */
-  playMidiSynthNote(midi, velocity = 96, timbre = 'warm-ep') {
-    if (!this.audioCtx || !this.analyser || timbre === 'steer-only') return;
-    this.stopMidiSynthNote(midi, true);
-
-    const now = this.audioCtx.currentTime;
-    const freq = midiToFreq(midi);
-    const velGain = Math.max(0.08, Math.min(1, velocity / 127)) * 0.2;
-
-    const filter = this.audioCtx.createBiquadFilter();
-    filter.type = 'lowpass';
-    const env = this.audioCtx.createGain();
-    env.gain.setValueAtTime(0.0001, now);
-
-    const oscs = [];
-
-    if (timbre === 'choir-pad') {
-      filter.frequency.setValueAtTime(1350, now);
-      filter.Q.setValueAtTime(1.4, now);
-      const o1 = this.audioCtx.createOscillator();
-      const o2 = this.audioCtx.createOscillator();
-      o1.type = 'sawtooth';
-      o2.type = 'triangle';
-      o1.frequency.setValueAtTime(freq * 0.997, now);
-      o2.frequency.setValueAtTime(freq * 1.003, now);
-      o1.connect(filter);
-      o2.connect(filter);
-      oscs.push(o1, o2);
-      env.gain.linearRampToValueAtTime(velGain * 0.85, now + 0.085);
-    } else if (timbre === 'soft-bell') {
-      filter.frequency.setValueAtTime(3200, now);
-      filter.Q.setValueAtTime(0.8, now);
-      const o1 = this.audioCtx.createOscillator();
-      const o2 = this.audioCtx.createOscillator();
-      const g2 = this.audioCtx.createGain();
-      o1.type = 'sine';
-      o2.type = 'sine';
-      o1.frequency.setValueAtTime(freq, now);
-      o2.frequency.setValueAtTime(freq * 2.0, now);
-      g2.gain.setValueAtTime(0.32, now);
-      o1.connect(filter);
-      o2.connect(g2);
-      g2.connect(filter);
-      oscs.push(o1, o2);
-      env.gain.linearRampToValueAtTime(velGain * 1.05, now + 0.008);
-      env.gain.exponentialRampToValueAtTime(velGain * 0.32, now + 0.45);
-    } else {
-      // 'warm-ep' (default studio electric piano)
-      filter.frequency.setValueAtTime(2100, now);
-      filter.frequency.exponentialRampToValueAtTime(880, now + 0.65);
-      filter.Q.setValueAtTime(0.9, now);
-      const o1 = this.audioCtx.createOscillator();
-      const o2 = this.audioCtx.createOscillator();
-      const g2 = this.audioCtx.createGain();
-      o1.type = 'triangle';
-      o2.type = 'sine';
-      o1.frequency.setValueAtTime(freq, now);
-      o2.frequency.setValueAtTime(freq * 2, now);
-      g2.gain.setValueAtTime(0.24, now);
-      o1.connect(filter);
-      o2.connect(g2);
-      g2.connect(filter);
-      oscs.push(o1, o2);
-      env.gain.linearRampToValueAtTime(velGain, now + 0.012);
-      env.gain.exponentialRampToValueAtTime(velGain * 0.42, now + 0.55);
-    }
-
-    filter.connect(env);
-    env.connect(this.analyser);
-    for (const o of oscs) o.start(now);
-
-    this.activeSynthVoices.set(midi, { oscs, env, filter });
-  }
-
-  stopMidiSynthNote(midi, immediate = false) {
-    const voice = this.activeSynthVoices.get(midi);
-    if (!voice || !this.audioCtx) return;
-    this.activeSynthVoices.delete(midi);
-
-    const now = this.audioCtx.currentTime;
-    const rel = immediate ? 0.02 : 0.18;
-    try {
-      voice.env.gain.cancelScheduledValues(now);
-      voice.env.gain.setValueAtTime(Math.max(0.0001, voice.env.gain.value), now);
-      voice.env.gain.exponentialRampToValueAtTime(0.0001, now + rel);
-      for (const o of voice.oscs) {
-        o.stop(now + rel + 0.02);
-      }
-    } catch {
-      // already stopped
-    }
-  }
-
-  releaseAllMidiSynthNotes() {
-    for (const midi of Array.from(this.activeSynthVoices.keys())) {
-      this.stopMidiSynthNote(midi, false);
     }
   }
 

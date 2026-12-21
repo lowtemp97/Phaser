@@ -17,7 +17,7 @@ test('Overdub selects an empty layer without changing the rhythm take',()=>{
   app.spark.layers[0].pcmFloat32=rhythm;
   assert.equal(app._recordLabel(),'Replace 1');
   app._armOverdub();
-  assert.equal(app._recordLabel(),'Record 2');
+  assert.equal(app._recordLabel(),'Overdub 2');
   assert.equal(app.spark.layers[0].pcmFloat32,rhythm);
   assert.equal(app._activeTake,undefined);
 });
