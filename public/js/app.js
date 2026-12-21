@@ -1256,6 +1256,7 @@ class PhaserApp {
     };
 
     window.addEventListener('keydown', (e) => {
+      if (this.replaceDialog?.open) return;
       const tag = document.activeElement?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.code === 'Space' && tag !== 'BUTTON') {
@@ -1332,6 +1333,7 @@ class PhaserApp {
   }
 
   _stopAll() {
+    if (this.replaceDialog?.open) this.replaceDialog.close();
     this._silence();
     this.midiStandaloneRec = false;
     this.midiCaptureOriginMs = null;
@@ -1598,12 +1600,40 @@ class PhaserApp {
     }
   }
 
-  async _toggleRecording() {
+  _confirmReplacement(layer) {
+    const dialog = this.replaceDialog = document.getElementById('replaceTake');
+    const spark = this.spark;
+    const index = this.armedLayerIndex;
+    const audio = layer.pcmFloat32;
+    document.getElementById('replaceTitle').textContent = `Replace ${this._partTitle(index)}?`;
+    const start = document.getElementById('startReplacement');
+    document.getElementById('keepTake').onclick = () => dialog.close();
+    dialog.onclose = () => {
+      if (!dialog.open) start.onclick = null;
+    };
+    start.onclick = () => {
+      if (!dialog.open) return;
+      dialog.close();
+      if (this.spark !== spark || this.armedLayerIndex !== index ||
+          spark.layers[index] !== layer || layer.pcmFloat32 !== audio ||
+          this._activeTake || this._sessionTransitionInProgress || this._isCaptureLocked()) {
+        this.showToast('Selection changed. Select the take again.');
+        return;
+      }
+      // Keep microphone access in the confirmation button's user gesture.
+      this._toggleRecording(audio);
+    };
+    dialog.showModal();
+  }
+
+  async _toggleRecording(confirmedAudio = null) {
+    if (this.replaceDialog?.open) return;
     if (this._activeTake) return this._stopAll();
     if (this._sessionTransitionInProgress || this._isCaptureLocked()) return;
     const selected = this.spark.layers[this.armedLayerIndex];
-    if (selected.pcmFloat32?.length &&
-        !window.confirm(`Replace ${this._partTitle(this.armedLayerIndex)}? Recording a new take here will overwrite this part.`)) return;
+    if (selected.pcmFloat32?.length && selected.pcmFloat32 !== confirmedAudio) {
+      return this._confirmReplacement(selected);
+    }
     const mode = this.transport.mode === 'preview' ? null : this.transport.mode;
     this._silence();
     const take = {

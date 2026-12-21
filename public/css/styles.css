@@ -2359,3 +2359,20 @@ button:disabled {
   cursor: pointer;
 }
 .key-hint button:disabled { color: var(--semantic-ok); cursor: default; }
+
+#replaceTake {
+  width: min(360px, 92vw);
+  margin: auto;
+  padding: 22px;
+  background: var(--bg-surface-elevated);
+  color: var(--ink-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-outer);
+  overflow-wrap: anywhere;
+}
+#replaceTake::backdrop { background: rgba(0,0,0,.72); }
+#replaceTake h2 { font: 600 22px var(--font-display); }
+#replaceTake p { color: var(--ink-secondary); margin: 12px 0 20px; line-height: 1.5; }
+#replaceTake div { display: flex; flex-wrap: wrap; gap: 8px; }
+#replaceTake button { flex: 1 0 auto; min-height: 46px; }
+#replaceTake #startReplacement { background: var(--accent-record); color: var(--bg-canvas); }
