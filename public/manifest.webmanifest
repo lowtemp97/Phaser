@@ -1,7 +1,7 @@
 {
   "id": "/",
   "name": "Phaser — Mobile Audio Capture & Pre-DAW Sketchpad",
-  "short_name": "Phaser",
+  "short_name": "Phaser 2.3",
   "description": "Human-first offline mobile audio capture and 4-layer pre-DAW sketchpad with pitch-shifted Messina vocal harmonization and lossless DAW export.",
   "start_url": "/",
   "scope": "/",

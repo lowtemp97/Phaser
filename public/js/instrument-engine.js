@@ -914,7 +914,12 @@ export class InstrumentEngine {
     }
 
     filter.connect(env);
-    env.connect(dest);
+    // A future note-off cannot use env.gain.value: that is the gain at
+    // scheduling time, often 1 before the voice even starts. Fade a separate
+    // unity stage so attack/decay stay continuous even during early release.
+    const tail = ctx.createGain();
+    env.connect(tail);
+    tail.connect(dest);
     for (const o of oscs) o.start(now);
 
     let stopped = false;
@@ -922,9 +927,8 @@ export class InstrumentEngine {
       if (stopped) return;
       stopped = true;
       try {
-        env.gain.cancelScheduledValues(tEnd);
-        env.gain.setValueAtTime(Math.max(0.0001, env.gain.value || vel * 0.15), tEnd);
-        env.gain.exponentialRampToValueAtTime(0.0001, tEnd + rel);
+        tail.gain.setValueAtTime(1, tEnd);
+        tail.gain.exponentialRampToValueAtTime(0.0001, tEnd + rel);
         for (const o of oscs) o.stop(tEnd + rel + 0.03);
       } catch {
         // already stopped

@@ -1229,7 +1229,8 @@ export class ForgePreviewPlayer {
       const phraseLift = stepIdx === 0 ? 8 : stepIdx === 8 ? 4 : -4;
       const energyShift = Math.round((this.energy - 0.5) * 26);
       const rand = Math.round((Math.random() - 0.5) * 14 * this.humanFeel);
-      return Math.max(28, Math.min(122, base + phraseLift + energyShift + rand));
+      // Reserve headroom when drums, bass and chord attacks coincide.
+      return Math.round(0.8 * Math.max(28, Math.min(122, base + phraseLift + energyShift + rand)));
     };
 
     const t = Math.max(this.audioCtx.currentTime + 0.005, baseTime + jitter());
