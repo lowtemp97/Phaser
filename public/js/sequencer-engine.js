@@ -89,8 +89,6 @@ export class SequencerEngine {
 
     this.isPlaying = false;
     this.currentStep = 0;
-    this.nextNoteTime = 0;
-    this.timerId = null;
     this.visualTimers = [];
   }
 
@@ -194,44 +192,23 @@ export class SequencerEngine {
     if (this.isPlaying) return;
     this.isPlaying = true;
     this.currentStep = 0;
-    this.nextNoteTime = this.audioCtx.currentTime + 0.04;
-    this.timerId = setInterval(() => this._scheduler(), 25);
     this.onStateChange(this.state);
   }
 
   stop() {
     if (!this.isPlaying) return;
     this.isPlaying = false;
-    if (this.timerId !== null) {
-      clearInterval(this.timerId);
-      this.timerId = null;
-    }
     for (const tid of this.visualTimers) clearTimeout(tid);
     this.visualTimers = [];
     this.onStepVisual(-1);
     this.onStateChange(this.state);
   }
 
-  _scheduler() {
-    if (!this.isPlaying || !this.audioCtx) return;
-    const scheduleAheadSec = 0.1;
-    while (this.nextNoteTime < this.audioCtx.currentTime + scheduleAheadSec) {
-      this._scheduleStep(this.currentStep, this.nextNoteTime);
-      this._advanceStep();
-    }
-  }
-
-  _advanceStep() {
-    const bpm = Math.max(40, Math.min(220, Number(this.getBpm()) || 92));
-    const sixteenthSec = 60 / bpm / 4;
-    const swingRatio = (this.state.swing || 0) / 100;
-    // Odd-indexed 16ths get delayed by swing, even steps shorten symmetrically so bar length stays exact
-    const swingDelta = sixteenthSec * swingRatio * 0.45;
-    const stepDur = this.currentStep % 2 === 0 ? sixteenthSec + swingDelta : sixteenthSec - swingDelta;
-    this.nextNoteTime += Math.max(0.035, stepDur);
-
-    const len = this.state.length || 16;
-    this.currentStep = (this.currentStep + 1) % len;
+  scheduleTick(index, time, unit) {
+    if (!this.isPlaying) return;
+    this.currentStep = index % (this.state.length || 16);
+    const delay = index % 2 ? unit * (this.state.swing || 0) * 0.0045 : 0;
+    this._scheduleStep(this.currentStep, time + delay);
   }
 
   _scheduleStep(stepIdx, atTime) {

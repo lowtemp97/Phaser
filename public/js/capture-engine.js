@@ -1,13 +1,11 @@
 /**
- * Phaser — Phase 2 Capture, 4-Layer Overdub & Web MIDI Engine (capture-engine.js)
- * Zero-dependency Web Audio & Web MIDI layer:
+ * Phaser — Capture & 4-Layer Overdub Engine (capture-engine.js)
+ * Zero-dependency Web Audio capture layer:
  *  - Device enumeration (USB audio interfaces + mobile microphones)
  *  - Raw audio flags (echoCancellation: false, noiseSuppression: false, autoGainControl: false)
  *  - Platform MIME negotiation: iOS (audio/mp4) & Android (audio/webm;codecs=opus)
  *  - Explicit iOS AudioContext user-gesture unlock
  *  - 4-layer synchronized playback & latency-compensated overdub recording with optional count-in
- *  - Live Web MIDI API support (Numark & USB-C class-compliant controllers: live chord steering,
- *    CC parameter mapping, hot-plug detection, and universal MIDI Learn)
  */
 
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -82,8 +80,6 @@ export class CaptureEngine {
     this.onDevicesChanged = callbacks.onDevicesChanged || (() => {});
     this.onStateChange = callbacks.onStateChange || (() => {});
     this.onError = callbacks.onError || (() => {});
-    this.onMidiDevicesChanged = callbacks.onMidiDevicesChanged || (() => {});
-    this.onMidiEvent = callbacks.onMidiEvent || (() => {});
 
     this.audioCtx = null;
     this.workletNode = null;
@@ -107,6 +103,8 @@ export class CaptureEngine {
     this.dryPcmChunks = [];
     this.totalDryPcmSamples = 0;
     this.recordStartMs = 0;
+    this.takeSequence = 0;
+    this.countInSequence = 0;
 
     // Hummed melody YIN note extractor during recording
     this.capturedNotes = [];
@@ -116,15 +114,6 @@ export class CaptureEngine {
     this.activeLayerSources = []; // [{ index, source, gainNode }]
     this.isPlaying = false;
     this.countInTimers = [];
-
-    // Web MIDI API state (Numark & USB-C class-compliant controllers)
-    this.midiAccess = null;
-    this.midiConnected = false;
-    this.midiInputs = [];
-    this.heldMidiNotes = new Set();
-
-    // Built-in polyphonic Web Audio MIDI synth voices (Map<midi, { oscs, gain, filter }>)
-    this.activeSynthVoices = new Map();
 
     // Current DSP parameters (Messina bypassed by default per human-first capture spec)
     this.dspParams = {
@@ -144,7 +133,18 @@ export class CaptureEngine {
   /**
    * Explicit user-gesture unlock required for iOS Safari AudioContext & AudioWorklet.
    */
-  async unlockAudio() {
+  async unlockAudio({ capture = true } = {}) {
+    // Playback must work even in file viewers without AudioWorklet.
+    if (!this.unlocking) this.unlocking = this._unlockAudio().finally(() => { this.unlocking = null; });
+    const info = await this.unlocking;
+    if (capture && !this.workletNode) {
+      if (!this.loadingDSP) this.loadingDSP = this._loadDSP().finally(() => { this.loadingDSP = null; });
+      await this.loadingDSP;
+    }
+    return info;
+  }
+
+  async _unlockAudio() {
     if (!this.audioCtx) {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) {
@@ -162,11 +162,33 @@ export class CaptureEngine {
       await this.audioCtx.resume();
     }
 
+    if (!this.analyser) {
+      this.analyser = this.audioCtx.createAnalyser();
+      this.analyser.fftSize = 1024;
+      this.analyser.smoothingTimeConstant = 0.78;
+
+      this.analyser.connect(this.audioCtx.destination);
+      if (navigator.mediaDevices?.addEventListener) {
+        this._onDeviceChangeBound = () => this.enumerateAudioInputs();
+        navigator.mediaDevices.addEventListener('devicechange', this._onDeviceChangeBound);
+      }
+      void this.enumerateAudioInputs();
+    }
+    this.isUnlocked = true;
+    this.onStateChange({ unlocked: true, sampleRate: this.sampleRate });
+    return { sampleRate: this.sampleRate, mimeType: this.preferredMimeType };
+  }
+
+  async _loadDSP() {
     if (!this.workletNode) {
       if (!this.audioCtx.audioWorklet) {
         throw new Error('AudioWorklet requires a secure HTTPS or localhost context.');
       }
-      await this.audioCtx.audioWorklet.addModule('/js/dsp-worklet.js');
+      try {
+        await this.audioCtx.audioWorklet.addModule(new URL('./dsp-worklet.js', import.meta.url).href);
+      } catch {
+        throw new Error('Recording processor blocked. Open Phaser over HTTPS or localhost. Playback is still available.');
+      }
 
       this.workletNode = new AudioWorkletNode(this.audioCtx, 'phaser-dsp-processor', {
         numberOfInputs: 1,
@@ -174,12 +196,7 @@ export class CaptureEngine {
         outputChannelCount: [2],
       });
 
-      this.analyser = this.audioCtx.createAnalyser();
-      this.analyser.fftSize = 1024;
-      this.analyser.smoothingTimeConstant = 0.78;
-
       this.workletNode.connect(this.analyser);
-      this.analyser.connect(this.audioCtx.destination);
 
       // Keep-alive silent oscillator so Safari keeps AudioWorklet process() running cleanly
       this.silentInputNode = this.audioCtx.createGain();
@@ -191,216 +208,7 @@ export class CaptureEngine {
 
       this.workletNode.port.onmessage = (event) => this._handleWorkletMessage(event.data);
       this.workletNode.port.postMessage({ type: 'set-params', ...this.dspParams });
-    }
-
-    this.isUnlocked = true;
-    this.onStateChange({ unlocked: true, sampleRate: this.sampleRate });
-
-    if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
-      navigator.mediaDevices.removeEventListener('devicechange', this._onDeviceChangeBound);
-      this._onDeviceChangeBound = () => this.enumerateAudioInputs();
-      navigator.mediaDevices.addEventListener('devicechange', this._onDeviceChangeBound);
-    }
-
-    await this.enumerateAudioInputs();
-    return { sampleRate: this.sampleRate, mimeType: this.preferredMimeType };
-  }
-
-  /**
-   * Connects Web MIDI API (Numark controllers, USB-C keyboards, class-compliant MIDI hardware).
-   */
-  async connectMidi() {
-    if (typeof navigator === 'undefined' || typeof navigator.requestMIDIAccess !== 'function') {
-      throw new Error('Web MIDI API is not supported in this browser (try Chrome, Edge, or Desktop Safari with MIDI).');
-    }
-
-    const access = await navigator.requestMIDIAccess({ sysex: false });
-    this.midiAccess = access;
-    this.midiConnected = true;
-
-    const bindInputs = () => {
-      this.midiInputs = [];
-      for (const input of access.inputs.values()) {
-        this.midiInputs.push({
-          id: input.id,
-          name: input.name || 'USB MIDI Controller',
-          manufacturer: input.manufacturer || '',
-          state: input.state,
-        });
-        input.onmidimessage = (evt) => this._handleMidiMessage(evt, input.name || 'MIDI');
-      }
-      this.onMidiDevicesChanged([...this.midiInputs]);
-    };
-
-    access.onstatechange = () => bindInputs();
-    bindInputs();
-    return [...this.midiInputs];
-  }
-
-  _handleMidiMessage(event, deviceName) {
-    const data = event.data;
-    if (!data || data.length < 2) return;
-
-    const status = data[0] & 0xf0;
-    const channel = (data[0] & 0x0f) + 1;
-    const d1 = data[1];
-    const d2 = data.length > 2 ? data[2] : 0;
-
-    // Note On (velocity > 0)
-    if (status === 0x90 && d2 > 0) {
-      this.heldMidiNotes.add(d1);
-      const chordMidi = buildFourVoiceMidiFromHeld(this.heldMidiNotes);
-      this.onMidiEvent({
-        kind: 'note-on',
-        deviceName,
-        channel,
-        note: d1,
-        noteName: midiToNoteName(d1),
-        velocity: d2,
-        chordMidi,
-        chordFreqs: chordMidi ? chordMidi.map(midiToFreq) : null,
-      });
-      return;
-    }
-
-    // Note Off (or Note On vel 0)
-    if (status === 0x80 || (status === 0x90 && d2 === 0)) {
-      this.heldMidiNotes.delete(d1);
-      this.onMidiEvent({
-        kind: 'note-off',
-        deviceName,
-        channel,
-        note: d1,
-        noteName: midiToNoteName(d1),
-        heldCount: this.heldMidiNotes.size,
-      });
-      return;
-    }
-
-    // Control Change (Numark faders, knobs, crossfader, filter dials)
-    if (status === 0xb0) {
-      this.onMidiEvent({
-        kind: 'cc',
-        deviceName,
-        channel,
-        cc: d1,
-        value: d2,
-        norm: d2 / 127,
-      });
-      return;
-    }
-
-    // Pitch Bend (expressive tape warble / pitch modulation)
-    if (status === 0xe0) {
-      const bend14 = ((d2 << 7) | d1) - 8192;
-      this.onMidiEvent({
-        kind: 'pitch-bend',
-        deviceName,
-        channel,
-        norm: bend14 / 8192,
-      });
-    }
-  }
-
-  /**
-   * Plays a polyphonic note on the built-in Web Audio MIDI synth (Warm EP, Choir Pad, Soft Bell).
-   * Routed cleanly through AnalyserNode so played notes animate live on Lumen.
-   */
-  playMidiSynthNote(midi, velocity = 96, timbre = 'warm-ep') {
-    if (!this.audioCtx || !this.analyser || timbre === 'steer-only') return;
-    this.stopMidiSynthNote(midi, true);
-
-    const now = this.audioCtx.currentTime;
-    const freq = midiToFreq(midi);
-    const velGain = Math.max(0.08, Math.min(1, velocity / 127)) * 0.2;
-
-    const filter = this.audioCtx.createBiquadFilter();
-    filter.type = 'lowpass';
-    const env = this.audioCtx.createGain();
-    env.gain.setValueAtTime(0.0001, now);
-
-    const oscs = [];
-
-    if (timbre === 'choir-pad') {
-      filter.frequency.setValueAtTime(1350, now);
-      filter.Q.setValueAtTime(1.4, now);
-      const o1 = this.audioCtx.createOscillator();
-      const o2 = this.audioCtx.createOscillator();
-      o1.type = 'sawtooth';
-      o2.type = 'triangle';
-      o1.frequency.setValueAtTime(freq * 0.997, now);
-      o2.frequency.setValueAtTime(freq * 1.003, now);
-      o1.connect(filter);
-      o2.connect(filter);
-      oscs.push(o1, o2);
-      env.gain.linearRampToValueAtTime(velGain * 0.85, now + 0.085);
-    } else if (timbre === 'soft-bell') {
-      filter.frequency.setValueAtTime(3200, now);
-      filter.Q.setValueAtTime(0.8, now);
-      const o1 = this.audioCtx.createOscillator();
-      const o2 = this.audioCtx.createOscillator();
-      const g2 = this.audioCtx.createGain();
-      o1.type = 'sine';
-      o2.type = 'sine';
-      o1.frequency.setValueAtTime(freq, now);
-      o2.frequency.setValueAtTime(freq * 2.0, now);
-      g2.gain.setValueAtTime(0.32, now);
-      o1.connect(filter);
-      o2.connect(g2);
-      g2.connect(filter);
-      oscs.push(o1, o2);
-      env.gain.linearRampToValueAtTime(velGain * 1.05, now + 0.008);
-      env.gain.exponentialRampToValueAtTime(velGain * 0.32, now + 0.45);
-    } else {
-      // 'warm-ep' (default studio electric piano)
-      filter.frequency.setValueAtTime(2100, now);
-      filter.frequency.exponentialRampToValueAtTime(880, now + 0.65);
-      filter.Q.setValueAtTime(0.9, now);
-      const o1 = this.audioCtx.createOscillator();
-      const o2 = this.audioCtx.createOscillator();
-      const g2 = this.audioCtx.createGain();
-      o1.type = 'triangle';
-      o2.type = 'sine';
-      o1.frequency.setValueAtTime(freq, now);
-      o2.frequency.setValueAtTime(freq * 2, now);
-      g2.gain.setValueAtTime(0.24, now);
-      o1.connect(filter);
-      o2.connect(g2);
-      g2.connect(filter);
-      oscs.push(o1, o2);
-      env.gain.linearRampToValueAtTime(velGain, now + 0.012);
-      env.gain.exponentialRampToValueAtTime(velGain * 0.42, now + 0.55);
-    }
-
-    filter.connect(env);
-    env.connect(this.analyser);
-    for (const o of oscs) o.start(now);
-
-    this.activeSynthVoices.set(midi, { oscs, env, filter });
-  }
-
-  stopMidiSynthNote(midi, immediate = false) {
-    const voice = this.activeSynthVoices.get(midi);
-    if (!voice || !this.audioCtx) return;
-    this.activeSynthVoices.delete(midi);
-
-    const now = this.audioCtx.currentTime;
-    const rel = immediate ? 0.02 : 0.18;
-    try {
-      voice.env.gain.cancelScheduledValues(now);
-      voice.env.gain.setValueAtTime(Math.max(0.0001, voice.env.gain.value), now);
-      voice.env.gain.exponentialRampToValueAtTime(0.0001, now + rel);
-      for (const o of voice.oscs) {
-        o.stop(now + rel + 0.02);
-      }
-    } catch {
-      // already stopped
-    }
-  }
-
-  releaseAllMidiSynthNotes() {
-    for (const midi of Array.from(this.activeSynthVoices.keys())) {
-      this.stopMidiSynthNote(midi, false);
+      if (this.lastChord) this.workletNode.port.postMessage(this.lastChord);
     }
   }
 
@@ -426,22 +234,13 @@ export class CaptureEngine {
     return devices;
   }
 
-  async connectInputDevice(deviceId = this.selectedDeviceId, deviceLabel = '') {
-    await this.unlockAudio();
-    this.selectedDeviceId = deviceId;
-    if (deviceLabel) this.selectedDeviceLabel = deviceLabel;
-
-    this._disconnectMic();
-
-    if (deviceId === 'seed-voice') {
-      this.selectedDeviceLabel = 'Internal Vocal Reference (CC0-1.0 DSP)';
-      return { mode: 'seed-voice', label: this.selectedDeviceLabel };
+  async requestMic(deviceId = this.selectedDeviceId) {
+    const policy = document.permissionsPolicy || document.featurePolicy;
+    if (policy?.allowsFeature?.('microphone') === false) {
+      throw new Error('This page blocks microphone access. Open Phaser directly in Chrome. If still blocked, this host does not allow recording.');
     }
-
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      this.selectedDeviceId = 'seed-voice';
-      this.selectedDeviceLabel = 'Internal Vocal Reference (Mic Unavailable)';
-      throw new Error('Microphone capture is unavailable; switched to Internal Vocal Reference.');
+      throw new Error('Microphone unavailable. Open the HTTPS link directly in Chrome.');
     }
 
     const audioConstraints = {
@@ -454,19 +253,58 @@ export class CaptureEngine {
       audioConstraints.deviceId = { exact: deviceId };
     }
 
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: audioConstraints,
-      video: false,
-    });
+    try {
+      return await navigator.mediaDevices.getUserMedia({ audio: audioConstraints, video: false });
+    } catch (error) {
+      if (['NotAllowedError','SecurityError','PermissionDeniedError'].includes(error.name) ||
+          /access denied|permission denied/i.test(error.message)) {
+        throw new Error('Microphone blocked. Open in Chrome, allow Microphone in site permissions and Android Settings → Apps → Chrome → Permissions, then retry Record.');
+      }
+      if (error.name === 'NotReadableError') throw new Error('Microphone busy. Close other audio apps and retry Record.');
+      if (error.name === 'NotFoundError') throw new Error('Microphone not found. Select the default input and retry.');
+      throw error;
+    }
+  }
 
+  async connectInputDevice(deviceId = this.selectedDeviceId, deviceLabel = '', cancelled = () => false) {
+    if (deviceId === 'seed-voice') {
+      this.selectedDeviceId = deviceId;
+      this._disconnectMic();
+      this.selectedDeviceLabel = 'Internal Vocal Reference (CC0-1.0 DSP)';
+      return { mode: 'seed-voice', label: this.selectedDeviceLabel };
+    }
+
+    // Ask in the button gesture, before asynchronous worklet loading.
+    const stream = await this.requestMic(deviceId);
+    try {
+      if (!cancelled()) await this.unlockAudio();
+      if (cancelled()) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
+      this._disconnectMic();
+      this.sourceNode = this.audioCtx.createMediaStreamSource(stream);
+      this.sourceNode.connect(this.workletNode);
+    } catch (error) {
+      stream.getTracks().forEach(track => track.stop());
+      this.sourceNode = null;
+      throw error;
+    }
+    this.selectedDeviceId = deviceId;
+    if (deviceLabel) this.selectedDeviceLabel = deviceLabel;
     this.mediaStream = stream;
-    this.sourceNode = this.audioCtx.createMediaStreamSource(stream);
-    this.sourceNode.connect(this.workletNode);
-
     const track = stream.getAudioTracks()[0];
     if (track && track.label) {
       this.selectedDeviceLabel = track.label;
     }
+    this.inputTrack = track;
+    this.trackEnded = () => {
+      if (this.inputTrack !== track) return;
+      this._disconnectMic();
+      if (this.isRecording && !this._autoSeedDuringRec) this.abortRecording();
+      this.onError('Microphone disconnected. Existing layer preserved.');
+    };
+    track?.addEventListener('ended', this.trackEnded);
 
     await this.enumerateAudioInputs();
 
@@ -478,6 +316,8 @@ export class CaptureEngine {
   }
 
   _disconnectMic() {
+    this.inputTrack?.removeEventListener('ended', this.trackEnded);
+    this.inputTrack = null;
     if (this.sourceNode) {
       try {
         this.sourceNode.disconnect();
@@ -506,6 +346,7 @@ export class CaptureEngine {
   }
 
   setHarmonizerChord(freqs, rootFreq, pulse = false) {
+    this.lastChord = { type: 'set-chord', freqs, rootFreq, pulse: false };
     if (this.workletNode) {
       this.workletNode.port.postMessage({
         type: 'set-chord',
@@ -531,14 +372,18 @@ export class CaptureEngine {
    * Plays a clean acoustic woodblock count-in click (4 beats) before overdubbing.
    */
   async playCountIn(bpm = 92, onBeat = () => {}) {
-    await this.unlockAudio();
     this.cancelCountIn();
+    const generation = this.countInSequence;
+    await this.unlockAudio();
+    if (generation !== this.countInSequence) return false;
     this.isCountingIn = true;
 
     const beatSec = 60 / Math.max(40, Math.min(220, bpm));
     const now = this.audioCtx.currentTime + 0.04;
 
     return new Promise((resolve) => {
+      this.resolveCountIn = resolve;
+      this.countInClicks = [];
       for (let b = 0; b < 4; b++) {
         const t = now + b * beatSec;
         const osc = this.audioCtx.createOscillator();
@@ -550,6 +395,7 @@ export class CaptureEngine {
         gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.065);
         osc.connect(gain);
         gain.connect(this.audioCtx.destination);
+        this.countInClicks.push(osc);
         osc.start(t);
         osc.stop(t + 0.075);
 
@@ -564,6 +410,8 @@ export class CaptureEngine {
       const endTimer = setTimeout(() => {
         const completed = this.isCountingIn;
         this.isCountingIn = false;
+        this.resolveCountIn = null;
+        this.countInClicks = [];
         resolve(completed);
       }, endDelayMs);
       this.countInTimers.push(endTimer);
@@ -571,6 +419,11 @@ export class CaptureEngine {
   }
 
   cancelCountIn() {
+    this.countInSequence++;
+    this.resolveCountIn?.(false);
+    this.resolveCountIn = null;
+    for (const click of this.countInClicks || []) click.disconnect();
+    this.countInClicks = [];
     this.isCountingIn = false;
     for (const id of this.countInTimers) clearTimeout(id);
     this.countInTimers = [];
@@ -579,23 +432,24 @@ export class CaptureEngine {
   /**
    * Starts lossless PCM recording via AudioWorklet, optionally playing back backing overdub layers in sync.
    */
-  async startRecording({ backingLayers = [], playbackLayers = null, armedIndex = 0 } = {}) {
+  async startRecording({ cancelled = () => false, backingLayers = [], playbackLayers = null, armedIndex = 0, seedMode = 'choir-hum' } = {}) {
     await this.unlockAudio();
 
-    this._autoSeedDuringRec = false;
-    if (this.selectedDeviceId !== 'seed-voice' && !this.mediaStream) {
-      try {
+    if (cancelled()) return;
+    this._autoSeedDuringRec = this.selectedDeviceId === 'seed-voice';
+    this.takeSeedMode = seedMode;
+    this.usedHarmony = false;
+    if (this._autoSeedDuringRec) {
+      this.setSeedTone({ active: true, mode: seedMode });
+    } else {
+      if (this.inputTrack?.readyState !== 'live') {
         await this.connectInputDevice(this.selectedDeviceId);
-      } catch {
-        this.selectedDeviceId = 'seed-voice';
-        this.selectedDeviceLabel = 'Internal Vocal Reference (Mic Fallback)';
-        this.setSeedTone({ active: true, mode: 'choir-hum' });
-        this._autoSeedDuringRec = true;
-        this.onError('Mic permission unavailable — recording Internal Vocal Hum Reference instead.');
+        if (cancelled()) {
+          this._disconnectMic();
+          return;
+        }
       }
-    } else if (this.selectedDeviceId === 'seed-voice') {
-      this.setSeedTone({ active: true, mode: 'choir-hum' });
-      this._autoSeedDuringRec = true;
+      if (this.inputTrack?.readyState !== 'live') throw new Error('No live microphone. Retry recording.');
     }
 
     this.pcmChunks = [];
@@ -606,36 +460,38 @@ export class CaptureEngine {
     this.capturedNotes = [];
     this.activeNote = null;
 
-    // Shared AudioContext clock timestamp eliminates MessagePort jitter between backing playback and recording
-    const syncLeadSec = 0.045;
-    const syncStartAt = this.audioCtx.currentTime + syncLeadSec;
-    this.recordStartMs = performance.now() + syncLeadSec * 1000;
-    this.isRecording = true;
-
-    // Play back unmuted backing layers scheduled to exact sample zero when overdubbing
     const sourceLayers = Array.isArray(backingLayers) && backingLayers.length > 0
       ? backingLayers
       : Array.isArray(playbackLayers)
         ? playbackLayers
         : [];
-    const playableBacking = sourceLayers.filter(
-      (l) => l.index !== armedIndex && l.pcmFloat32 && l.pcmFloat32.length > 0
-    );
-    if (playableBacking.length > 0) {
+    const prepared = this.prepareLayers(sourceLayers, armedIndex);
+    // Shared AudioContext clock timestamp eliminates MessagePort jitter between backing playback and recording
+    const syncLeadSec = 0.045;
+    const syncStartAt = this.audioCtx.currentTime + syncLeadSec;
+    this.recordStartMs = performance.now() + syncLeadSec * 1000;
+    this.activeTakeId = ++this.takeSequence;
+    this.expectedChunk = 0;
+    this.invalidChunk = false;
+    this.isRecording = true;
+
+    if (prepared.size) {
       await this.playLayers(sourceLayers, {
-        excludeIndex: armedIndex,
+        prepared, excludeIndex: armedIndex,
         startAt: syncStartAt,
         onEnded: () => {},
       });
     }
 
+    if (!this.isRecording) throw new Error('Recording interrupted');
     this.workletNode.port.postMessage({
-      type: 'set-recording',
+      type: 'set-recording', takeId: this.activeTakeId,
       active: true,
       startTime: syncStartAt,
+      useSeedSource: this._autoSeedDuringRec,
     });
 
-    if (this.mediaStream && typeof MediaRecorder !== 'undefined' && this.preferredMimeType !== 'audio/wav') {
+    if (!this._autoSeedDuringRec && this.mediaStream && typeof MediaRecorder !== 'undefined' && this.preferredMimeType !== 'audio/wav') {
       try {
         this.mediaRecorder = new MediaRecorder(this.mediaStream, {
           mimeType: this.preferredMimeType,
@@ -653,16 +509,39 @@ export class CaptureEngine {
     return { recordStartMs: this.recordStartMs, syncStartAt };
   }
 
+  abortRecording() {
+    this.isRecording = false;
+    this.stopPlayback();
+    this.workletNode?.port.postMessage({ type: 'set-recording', active: false, takeId: this.activeTakeId });
+    this.activeTakeId = null;
+    if (this._autoSeedDuringRec) this.setSeedTone({ active: false });
+    this._autoSeedDuringRec = false;
+    if (this.mediaRecorder?.state === 'recording') this.mediaRecorder.stop();
+    this.mediaRecorder = null;
+    this.pcmChunks = [];
+    this.dryPcmChunks = [];
+    this.onStateChange({ recording: false, captureAborted: true });
+  }
+
   /**
    * Stops recording, trims optional overdub latency offset, and returns contiguous lossless Float32 PCM.
    */
   async stopRecording({ overdubOffsetMs = 0, isOverdub = false } = {}) {
     this.cancelCountIn();
     if (!this.isRecording) return null;
+    const seedUsed = this._autoSeedDuringRec;
     this.isRecording = false;
     this.stopPlayback();
 
-    this.workletNode.port.postMessage({ type: 'set-recording', active: false });
+    // The final message follows every PCM chunk on this port. Timeout is failure only.
+    const drained = new Promise(resolve => {
+      const timer = setTimeout(() => resolve(false), 3000);
+      this.finishDrain = valid => {
+        clearTimeout(timer);
+        resolve(valid);
+      };
+    });
+    this.workletNode.port.postMessage({ type: 'set-recording', active: false, takeId: this.activeTakeId });
     if (this._autoSeedDuringRec) {
       this.setSeedTone({ active: false });
       this._autoSeedDuringRec = false;
@@ -694,7 +573,13 @@ export class CaptureEngine {
     }
     this.mediaRecorder = null;
 
-    await new Promise((r) => setTimeout(r, 65));
+    const complete = await drained;
+    this.finishDrain = null;
+    this.activeTakeId = null;
+    if (!complete) {
+      this.onStateChange({ recording: false });
+      throw new Error('Incomplete audio transfer. Previous layer preserved.');
+    }
     this._closeActiveNote(performance.now() - this.recordStartMs);
 
     const rawMerged = new Float32Array(this.totalPcmSamples);
@@ -748,6 +633,9 @@ export class CaptureEngine {
       dryPcmFloat32: mergedDryPcm,
       sampleRate: this.sampleRate,
       channels: 1,
+      seedUsed,
+      seedMode: this.takeSeedMode,
+      harmonizerApplied: this.usedHarmony,
       durationMs,
       offsetCompensatedMs: appliedOffsetMs,
       compressedBlob,
@@ -755,6 +643,18 @@ export class CaptureEngine {
       inputDeviceLabel: this.selectedDeviceLabel,
       hummedNotes: [...this.capturedNotes],
     };
+  }
+
+  // Copy large takes before choosing a downbeat, especially on slower phones.
+  prepareLayers(layers, excludeIndex = -1) {
+    const buffers = new Map();
+    for (const layer of layers) {
+      if (layer.index === excludeIndex || !layer.pcmFloat32?.length) continue;
+      const buf = this.audioCtx.createBuffer(1, layer.pcmFloat32.length, layer.sampleRate || this.sampleRate);
+      buf.getChannelData(0).set(layer.pcmFloat32);
+      buffers.set(layer, buf);
+    }
+    return buffers;
   }
 
   /**
@@ -768,9 +668,10 @@ export class CaptureEngine {
         : optionsOrOnEnded || {};
     const { excludeIndex = -1, startAt = null, onEnded = () => {} } = opts;
 
-    await this.unlockAudio();
+    if (!this.isUnlocked) await this.unlockAudio({ capture: false });
     this.stopPlayback();
 
+    const prepared = opts.prepared ?? this.prepareLayers(layers, excludeIndex);
     const anySolo = layers.some(
       (l) => l.solo && l.pcmFloat32 && l.pcmFloat32.length > 0 && l.index !== excludeIndex
     );
@@ -784,10 +685,7 @@ export class CaptureEngine {
       if (layer.index === excludeIndex) continue;
       if (!layer.pcmFloat32 || layer.pcmFloat32.length === 0) continue;
 
-      const sr = layer.sampleRate || this.sampleRate;
-      const buf = this.audioCtx.createBuffer(1, layer.pcmFloat32.length, sr);
-      buf.getChannelData(0).set(layer.pcmFloat32);
-
+      const buf = prepared.get(layer);
       const src = this.audioCtx.createBufferSource();
       src.buffer = buf;
 
@@ -845,13 +743,10 @@ export class CaptureEngine {
 
   stopPlayback() {
     for (const entry of this.activeLayerSources) {
-      try {
-        entry.source.stop();
-        entry.source.disconnect();
-        entry.gainNode.disconnect();
-      } catch {
-        // already stopped
-      }
+      entry.source.onended = null;
+      try { entry.source.stop(); } catch { /* already stopped */ }
+      try { entry.source.disconnect(); } catch { /* already disconnected */ }
+      try { entry.gainNode.disconnect(); } catch { /* already disconnected */ }
     }
     this.activeLayerSources = [];
     this.isPlaying = false;
@@ -860,7 +755,19 @@ export class CaptureEngine {
   _handleWorkletMessage(msg) {
     if (!msg || typeof msg !== 'object') return;
 
-    if (msg.type === 'pcm-chunk' && msg.samples) {
+    if (msg.type === 'pcm-chunk' || msg.type === 'record-complete') {
+      if (this.activeTakeId == null || msg.takeId !== this.activeTakeId) return;
+      if (msg.type === 'record-complete') {
+        this.finishDrain?.(!this.invalidChunk && msg.chunks === this.expectedChunk &&
+          msg.frames === this.totalPcmSamples && msg.frames === this.totalDryPcmSamples);
+        return;
+      }
+      if (msg.sequence !== this.expectedChunk++ || !msg.samples ||
+          msg.samples.length !== msg.drySamples?.length) {
+        this.invalidChunk = true;
+        return;
+      }
+      if (msg.harmonizerApplied) this.usedHarmony = true;
       const chunk = msg.samples instanceof Float32Array ? msg.samples : new Float32Array(msg.samples);
       this.pcmChunks.push(chunk);
       this.totalPcmSamples += chunk.length;

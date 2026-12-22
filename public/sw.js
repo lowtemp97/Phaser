@@ -4,28 +4,34 @@
  * so field recording works reliably with zero cellular or Wi-Fi signal.
  */
 
-const CACHE_NAME = 'phaser-field-v3.1.0';
-const FONT_CACHE = 'phaser-fonts-v1';
+const CACHE_NAME = 'phaser-field-wave2-261-pages';
 
 const PRECACHE_ASSETS = [
-  '/',
-  '/index.html',
-  '/manifest.webmanifest',
-  '/css/styles.css',
-  '/js/app.js',
-  '/js/capture-engine.js',
-  '/js/dsp-worklet.js',
-  '/js/lumen-renderer.js',
-  '/js/data-contract.js',
-  '/js/instrument-engine.js',
-  '/js/midi-manager.js',
-  '/js/sequencer-engine.js',
-  '/js/forge-sketches.js',
-  '/icon.svg',
-  '/apple-touch-icon.png',
-  '/pwa-192x192.png',
-  '/pwa-512x512.png',
-  '/pwa-maskable-512x512.png',
+  './',
+  './index.html',
+  './manifest.webmanifest',
+  './css/styles.css',
+  './fonts/bricolage-grotesque-latin-wght-normal.woff2',
+  './fonts/plus-jakarta-sans-latin-wght-normal.woff2',
+  './fonts/ibm-plex-mono-latin-500-normal.woff2',
+  './js/app.js',
+  './js/key-hint.js',
+  './js/key-estimator.js',
+  './js/transport.js',
+  './js/capture-engine.js',
+  './js/dsp-worklet.js',
+  './js/lumen-renderer.js',
+  './js/data-contract.js',
+  './js/instrument-engine.js',
+  './js/midi-manager.js',
+  './js/sequencer-engine.js',
+  './js/forge-sketches.js',
+  './js/forge-view.js',
+  './icon.svg',
+  './apple-touch-icon.png',
+  './pwa-192x192.png',
+  './pwa-512x512.png',
+  './pwa-maskable-512x512.png',
 ];
 
 self.addEventListener('install', (event) => {
@@ -44,7 +50,7 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => key !== CACHE_NAME && key !== FONT_CACHE)
+            .filter((key) => key !== CACHE_NAME && (key.startsWith('phaser-field-') || key === 'phaser-fonts-v1'))
             .map((key) => caches.delete(key))
         )
       )
@@ -58,27 +64,6 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(req.url);
 
-  // Cache-first for Google Fonts stylesheets & font files
-  if (url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com') {
-    event.respondWith(
-      caches.open(FONT_CACHE).then((cache) =>
-        cache.match(req).then(
-          (cached) =>
-            cached ||
-            fetch(req)
-              .then((res) => {
-                if (res && (res.status === 200 || res.type === 'opaque')) {
-                  cache.put(req, res.clone());
-                }
-                return res;
-              })
-              .catch(() => cached)
-        )
-      )
-    );
-    return;
-  }
-
   // Same-origin app shell & ES modules: Network-first with offline cache fallback
   // Prevents stale HTML/JS split-brain after upgrades while staying 100% offline-capable.
   if (url.origin === self.location.origin) {
@@ -91,7 +76,7 @@ self.addEventListener('fetch', (event) => {
           }
           return res;
         })
-        .catch(() => caches.match(req).then((cached) => cached || caches.match('/index.html')))
+        .catch(() => caches.match(req).then((cached) => cached || caches.match('./index.html')))
     );
   }
 });

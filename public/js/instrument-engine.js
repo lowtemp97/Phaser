@@ -107,6 +107,7 @@ export class InstrumentEngine {
     this.initialized = false;
 
     this.maxPolyphony = 16;
+    this.sources = new Set();
     this.activeVoices = new Map(); // voiceKey -> { midi, stopFn, createdAt, sustained }
     this.sustainHeld = false;
     this.currentInstrumentId = 'warm-ep';
@@ -200,7 +201,8 @@ export class InstrumentEngine {
     const spaceDry = ctx.createGain();
     const spaceWet = ctx.createGain();
     const convolver = ctx.createConvolver();
-    convolver.buffer = createImpulseBuffer(ctx, 1.5, 2.7);
+    this.roomImpulse ??= createImpulseBuffer(ctx, 1.5, 2.7);
+    convolver.buffer = this.roomImpulse;
     const spaceOut = ctx.createGain();
     spaceIn.connect(spaceDry);
     spaceDry.connect(spaceOut);
@@ -208,27 +210,31 @@ export class InstrumentEngine {
     convolver.connect(spaceWet);
     spaceWet.connect(spaceOut);
 
-    // Master Output + safety limiter
+    // Shared instrument output. Leave headroom for live pads over Forge.
     const outputIn = ctx.createGain();
     const limiter = ctx.createDynamicsCompressor();
-    limiter.threshold.value = -3;
+    limiter.threshold.value = -8;
     limiter.knee.value = 8;
     limiter.ratio.value = 8;
-    limiter.attack.value = 0.003;
-    limiter.release.value = 0.12;
+    limiter.attack.value = 0.001;
+    limiter.release.value = 0.09;
     const masterGain = ctx.createGain();
     masterGain.gain.value = this.masterVolume;
 
     outputIn.connect(limiter);
-    limiter.connect(masterGain);
+    // Keep peaks below full scale even at the top of the instrument slider.
+    const headroom = ctx.createGain();
+    headroom.gain.value = 0.85;
+    limiter.connect(headroom);
+    headroom.connect(masterGain);
     masterGain.connect(this.destinationNode);
 
     this.graphNodes = {
       source: { in: sourceBus, out: sourceBus },
       filter: { in: filterIn, out: filterOut, biquad: filterBiquad },
       drive: { in: driveIn, out: driveOut, shaper: driveShaper, dry: driveDry, wet: driveWet },
-      delay: { in: delayIn, out: delayOut, line: delayLine, fb: delayFb, dry: delayDry, wet: delayWet },
-      space: { in: spaceIn, out: spaceOut, dry: spaceDry, wet: spaceWet },
+      delay: { in: delayIn, out: delayOut, line: delayLine, tone: delayTone, fb: delayFb, dry: delayDry, wet: delayWet },
+      space: { in: spaceIn, out: spaceOut, convolver, dry: spaceDry, wet: spaceWet },
       output: { in: outputIn, out: masterGain, gainNode: masterGain },
     };
   }
@@ -350,6 +356,7 @@ export class InstrumentEngine {
   }
 
   setDelayTempo(bpm) {
+    this.delayBpm = bpm;
     if (!this.graphNodes || !this.audioCtx) return;
     // Dotted eighth echo synced cleanly to shared session BPM
     const dottedEighth = Math.max(0.12, Math.min(0.95, (60 / Math.max(40, Math.min(220, bpm))) * 0.75));
@@ -430,6 +437,7 @@ export class InstrumentEngine {
    */
   noteOn(midi, velocity = 96, { instrumentId = this.currentInstrumentId, voiceKey = null, atTime = null, durationSec = null } = {}) {
     if (!this.initialized || !this.audioCtx || !this.graphNodes) return;
+    this._resumeEffects();
 
     if (instrumentId === 'studio-kit') {
       const drumIdx = this._midiToDrumSlotIndex(midi);
@@ -503,6 +511,55 @@ export class InstrumentEngine {
     }
   }
 
+  _track(source) {
+    this.hasPlayed = true;
+    this.sources.add(source);
+    source.onended = () => this.sources.delete(source);
+    return source;
+  }
+
+  cancelSources() {
+    // A browser can retire a node between onended and this gesture.
+    for (const source of this.sources) {
+      source.onended = null;
+      try { source.stop(); } catch { /* already ended */ }
+      try { source.disconnect(); } catch { /* already disconnected */ }
+    }
+    this.sources.clear();
+    if (!this.hasPlayed || !this.graphNodes) return;
+    this.hasPlayed = false;
+    // Drop only buffered effects. Keep the dry route and master connected.
+    const { delay, space } = this.graphNodes;
+    try { delay.in.disconnect(delay.line); } catch { /* wet branch detached */ }
+    try { space.in.disconnect(space.convolver); } catch { /* wet branch detached */ }
+    for (const node of [delay.line, delay.fb, space.convolver]) {
+      try { node.disconnect(); } catch { /* already disconnected */ }
+    }
+    this.effectsPaused = true;
+  }
+
+  _resumeEffects() {
+    if (!this.effectsPaused) return;
+    this.effectsPaused = false;
+    const { delay, space } = this.graphNodes;
+    try {
+      const line = this.audioCtx.createDelay(1.2);
+      line.delayTime.value = Math.min(0.95, 45 / (this.delayBpm || 92));
+      const room = this.audioCtx.createConvolver();
+      room.buffer = this.roomImpulse;
+      delay.line = line;
+      space.convolver = room;
+      line.connect(delay.tone);
+      delay.fb.connect(line);
+      delay.in.connect(line);
+      room.connect(space.wet);
+      space.in.connect(room);
+    } catch (error) {
+      // Keep dry playback available if the device cannot allocate another effect.
+      console.warn('Phaser effects unavailable', error);
+    }
+  }
+
   _midiToDrumSlotIndex(midi) {
     const exact = DRUM_PAD_SLOTS.findIndex((s) => s.midi === midi);
     if (exact >= 0) return exact;
@@ -514,13 +571,14 @@ export class InstrumentEngine {
    */
   triggerDrum(drumId, velocity = 104, atTime = null) {
     if (!this.initialized || !this.audioCtx || !this.graphNodes) return;
+    this._resumeEffects();
     const ctx = this.audioCtx;
     const t = typeof atTime === 'number' && atTime >= ctx.currentTime ? atTime : ctx.currentTime;
     const vel = Math.max(0.1, Math.min(1, velocity / 127));
     const dest = this.graphNodes.source.in;
 
     if (drumId === 'kick') {
-      const osc = ctx.createOscillator();
+      const osc = this._track(ctx.createOscillator());
       const gain = ctx.createGain();
       osc.type = 'sine';
       osc.frequency.setValueAtTime(148, t);
@@ -538,7 +596,7 @@ export class InstrumentEngine {
 
     if (drumId === 'snare') {
       // Tone body
-      const osc = ctx.createOscillator();
+      const osc = this._track(ctx.createOscillator());
       const oscGain = ctx.createGain();
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(215, t);
@@ -551,7 +609,7 @@ export class InstrumentEngine {
       osc.stop(t + 0.16);
 
       // Snare wires noise
-      const noise = ctx.createBufferSource();
+      const noise = this._track(ctx.createBufferSource());
       noise.buffer = this.noiseBuffer;
       const hp = ctx.createBiquadFilter();
       hp.type = 'highpass';
@@ -569,7 +627,7 @@ export class InstrumentEngine {
 
     if (drumId === 'hat-closed' || drumId === 'hat-open') {
       const dur = drumId === 'hat-open' ? 0.32 : 0.065;
-      const noise = ctx.createBufferSource();
+      const noise = this._track(ctx.createBufferSource());
       noise.buffer = this.noiseBuffer;
       const bp = ctx.createBiquadFilter();
       bp.type = 'highpass';
@@ -588,7 +646,7 @@ export class InstrumentEngine {
     if (drumId === 'clap') {
       for (let i = 0; i < 3; i++) {
         const hitT = t + i * 0.011;
-        const noise = ctx.createBufferSource();
+        const noise = this._track(ctx.createBufferSource());
         noise.buffer = this.noiseBuffer;
         const bp = ctx.createBiquadFilter();
         bp.type = 'bandpass';
@@ -608,7 +666,7 @@ export class InstrumentEngine {
     }
 
     if (drumId === 'rim') {
-      const osc = ctx.createOscillator();
+      const osc = this._track(ctx.createOscillator());
       const gain = ctx.createGain();
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(620, t);
@@ -623,7 +681,7 @@ export class InstrumentEngine {
     }
 
     if (drumId === 'tom') {
-      const osc = ctx.createOscillator();
+      const osc = this._track(ctx.createOscillator());
       const gain = ctx.createGain();
       osc.type = 'sine';
       osc.frequency.setValueAtTime(175, t);
@@ -638,7 +696,7 @@ export class InstrumentEngine {
     }
 
     // 'shaker'
-    const noise = ctx.createBufferSource();
+    const noise = this._track(ctx.createBufferSource());
     noise.buffer = this.noiseBuffer;
     const bp = ctx.createBiquadFilter();
     bp.type = 'bandpass';
@@ -666,7 +724,7 @@ export class InstrumentEngine {
     let releaseSec = 0.22 * this.releaseScale;
 
     const addOsc = (type, f, gainAmt = 1.0) => {
-      const o = ctx.createOscillator();
+      const o = this._track(ctx.createOscillator());
       o.type = type;
       o.frequency.setValueAtTime(f, now);
       if (gainAmt !== 1.0) {
@@ -682,7 +740,7 @@ export class InstrumentEngine {
 
     const addPickTransient = (cutoff = 2800, amt = 0.12, dur = 0.025) => {
       if (!this.noiseBuffer) return;
-      const n = ctx.createBufferSource();
+      const n = this._track(ctx.createBufferSource());
       n.buffer = this.noiseBuffer;
       const nf = ctx.createBiquadFilter();
       nf.type = 'bandpass';
@@ -860,7 +918,12 @@ export class InstrumentEngine {
     }
 
     filter.connect(env);
-    env.connect(dest);
+    // A future note-off cannot use env.gain.value: that is the gain at
+    // scheduling time, often 1 before the voice even starts. Fade a separate
+    // unity stage so attack/decay stay continuous even during early release.
+    const tail = ctx.createGain();
+    env.connect(tail);
+    tail.connect(dest);
     for (const o of oscs) o.start(now);
 
     let stopped = false;
@@ -868,9 +931,8 @@ export class InstrumentEngine {
       if (stopped) return;
       stopped = true;
       try {
-        env.gain.cancelScheduledValues(tEnd);
-        env.gain.setValueAtTime(Math.max(0.0001, env.gain.value || vel * 0.15), tEnd);
-        env.gain.exponentialRampToValueAtTime(0.0001, tEnd + rel);
+        tail.gain.setValueAtTime(1, tEnd);
+        tail.gain.exponentialRampToValueAtTime(0.0001, tEnd + rel);
         for (const o of oscs) o.stop(tEnd + rel + 0.03);
       } catch {
         // already stopped

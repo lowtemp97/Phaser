@@ -3,17 +3,17 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#0e0f12" />
+    <meta name="theme-color" content="#121315" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Phaser" />
-    <title>Phaser — Mobile Audio Capture &amp; Pre-DAW Sketchpad</title>
+    <title>Phaser — Wave 2.6.0</title>
     <meta
       name="description"
       content="A lightweight, human-first offline mobile capture and unified pre-DAW instrument with 4-layer lossless overdubs, playable pads and keyboard, 16-step sequencer, Numark Mixtrack II Web MIDI control, Forge musical sketches, Noodle Chart routing, and Lumen visualizer."
     />
-    <meta property="og:title" content="Phaser — Mobile Audio Capture &amp; Pre-DAW Sketchpad" />
+    <meta property="og:title" content="Phaser — Wave 2.6.0" />
     <meta
       property="og:description"
       content="Capture raw takes, play expressive instruments and 16-step patterns, explore 36 Forge musical sketches, and export lossless multi-stem DAW packs offline."
@@ -23,19 +23,13 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700&family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
-      rel="stylesheet"
-    />
     <link rel="stylesheet" href="/css/styles.css" />
   </head>
   <body>
     <div class="app-shell">
       <!-- Top Bar: Strict 3-Zone Contract -->
       <header class="top-bar" role="banner">
-        <button type="button" class="brand-wordmark" id="brandHomeLink">Phaser</button>
+        <button type="button" class="brand-wordmark" id="brandHomeLink" aria-label="Phaser home" title="Phaser 2.6.0"><svg width="36" height="34" viewBox="0 0 36 34" fill="none" stroke="#e45d38" stroke-width="4.3" stroke-linecap="round" aria-hidden="true"><path d="M4 20l2-6m3 12 6-18m0 22 9-26m-1 20 5-14m1 10 2-6"/></svg>phaser</button>
 
         <nav class="top-nav" aria-label="Primary workspaces">
           <button type="button" class="top-nav-link is-active" data-workspace="capture">Capture</button>
@@ -46,9 +40,18 @@
           </button>
         </nav>
 
+        <span class="sr-only" id="sessionHint">Full session including layers, pattern, chords and MIDI</span>
+        <div class="session-transport" role="group" aria-label="Spark transport">
+          <button type="button" class="btn-secondary btn-compact" id="sharedTransportBtn" aria-describedby="sessionHint"
+            aria-pressed="false" title="Layers, pattern, chords and captured MIDI">
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true"><path d="M2 1v12L13 7z"/></svg><span id="sharedTransportLabel">Play</span>
+          </button>
+          <button type="button" class="btn-secondary btn-compact" id="stopAllBtn"
+            aria-label="Stop all and finish recording" title="Stop all and finish recording">■</button>
+        </div>
         <div class="top-bar-action">
-          <button type="button" class="btn-primary btn-compact" id="topExportBtn">
-            Export Pack
+          <button type="button" class="btn-primary btn-compact" id="topExportBtn" aria-label="Export">
+            <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3m-5 5 5-5 5 5M4 14v6h16v-6"/></svg><span>Export</span>
           </button>
         </div>
       </header>
@@ -58,12 +61,12 @@
         <!-- Shared Session Strip (Tempo, Key, Transport, Title, Install) -->
         <section class="shared-session-bar" aria-label="Shared session controls">
           <div class="session-identity">
-            <label for="sparkTitleInput" class="sr-only">Spark title</label>
+            <label for="sparkTitleInput" class="edit-title" title="Rename Spark"><svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l4 4M4 20l5-1L21 7l-4-4L5 15z"/></svg></label>
             <input
               type="text"
               id="sparkTitleInput"
               class="spark-title-input"
-              value="Late Train Vocal Sketch"
+              value="Untitled Spark"
               maxlength="80"
               autocomplete="off"
               spellcheck="false"
@@ -73,8 +76,7 @@
               <span id="metaKeyDisplay">C Major</span>
               <span aria-hidden="true">·</span>
               <span id="metaBpmDisplay" class="mono-num">92 BPM</span>
-              <span aria-hidden="true">·</span>
-              <span id="metaFormatDisplay" class="mono-num">48 kHz / 24-bit WAV</span>
+
               <span aria-hidden="true" id="offlineSep" class="is-hidden">·</span>
               <span id="offlineStatusText" class="offline-note is-hidden">Offline Ready</span>
             </div>
@@ -107,20 +109,11 @@
                 step="1"
                 aria-label="Tempo in beats per minute"
               />
+              <span class="tempo-unit" aria-hidden="true">BPM</span>
               <button type="button" class="btn-secondary btn-compact" id="tapTempoBtn" title="Tap tempo (or Space)">
                 Tap
               </button>
             </div>
-
-            <button
-              type="button"
-              class="btn-secondary btn-compact"
-              id="sharedTransportBtn"
-              aria-pressed="false"
-              title="Play or stop shared session layers & pattern"
-            >
-              <span id="sharedTransportLabel">Play Session</span>
-            </button>
 
             <button
               type="button"
@@ -132,7 +125,7 @@
             </button>
 
             <button type="button" class="btn-secondary btn-compact" id="newSparkBtn" title="Start a fresh spark">
-              New
+              + New
             </button>
           </div>
         </section>
@@ -146,14 +139,15 @@
           ></canvas>
 
           <div class="lumen-hud-top" aria-live="polite">
-            <div class="pitch-readout">
+            <span class="lumen-name">Lumen</span>
+            <div class="pitch-readout" hidden>
               <span class="pitch-note mono-num" id="yinNoteDisplay">--</span>
               <span class="pitch-detail mono-num" id="yinDetailDisplay">0.0 Hz · 0¢</span>
             </div>
 
             <div class="lumen-toolbar" role="group" aria-label="Lumen display controls">
               <button type="button" class="lumen-tool-btn is-active" data-lumen-mode="waveform">Wave</button>
-              <button type="button" class="lumen-tool-btn" data-lumen-mode="spectrum">Spec</button>
+              <button type="button" class="lumen-tool-btn" data-lumen-mode="spectrum">Spectrum</button>
               <button type="button" class="lumen-tool-btn" data-lumen-mode="immersive">Aura</button>
               <span class="lumen-tool-sep" aria-hidden="true"></span>
               <button type="button" class="lumen-tool-btn" id="lumenExpandBtn" aria-expanded="false">Expand</button>
@@ -172,12 +166,12 @@
 
           <!-- Explicit iOS / Mobile AudioContext Tap-to-Unlock Bar -->
           <div class="audio-unlock-bar" id="audioUnlockBar">
-            <div class="unlock-copy">
-              <span class="unlock-title">Audio Engine Locked</span>
-              <span class="unlock-sub">Tap once to unlock low-latency Web Audio, instruments, and raw mic capture.</span>
+            <div class="sr-only" id="unlockHint">
+              <span class="unlock-title">Sound is off</span>
+              <span class="unlock-sub">Tap to enable playback. Recording starts separately.</span>
             </div>
-            <button type="button" class="btn-accent btn-compact" id="unlockAudioBtn">
-              Unlock Audio
+            <button type="button" class="btn-accent btn-compact" id="unlockAudioBtn" aria-describedby="unlockHint">
+              <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3zM16 9q3 3 0 6m3-9q6 6 0 12"/></svg>Enable sound
             </button>
           </div>
         </section>
@@ -190,6 +184,10 @@
             <!-- Left: Transport & 4-Layer Deck -->
             <div class="workspace-stack">
               <div class="transport-deck" role="region" aria-label="Capture Transport Controls">
+                <div class="take-next">
+                  <strong id="takeGuide" role="status"></strong>
+                  <input id="partName" maxlength="28" placeholder="Name this part" aria-label="Selected layer name" autocomplete="off">
+                </div>
                 <div class="transport-primary-row">
                   <button
                     type="button"
@@ -199,7 +197,7 @@
                     aria-label="Start recording armed layer"
                   >
                     <span class="record-icon" aria-hidden="true"></span>
-                    <span class="record-label" id="recordBtnLabel">Rec Layer 1</span>
+                    <span class="record-label" id="recordBtnLabel">Record 1</span>
                   </button>
 
                   <button
@@ -218,7 +216,7 @@
                   <button
                     type="button"
                     class="transport-btn"
-                    id="countInToggleBtn"
+                    id="countInToggleBtn" aria-label="Four-beat count-in"
                     aria-pressed="false"
                     title="Play a 4-beat click before recording"
                   >
@@ -226,7 +224,7 @@
                       <circle cx="12" cy="12" r="9" />
                       <path d="M12 7v5l3 2" />
                     </svg>
-                    <span id="countInLabel">Count-In Off</span>
+                    <span id="countInLabel">Count-in</span>
                   </button>
 
                   <button
@@ -240,18 +238,24 @@
                       <path d="M3 18v-6a9 9 0 0 1 18 0v6" />
                       <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z" />
                     </svg>
-                    <span id="monitorBtnLabel">Monitor Off</span>
+                    <span id="monitorBtnLabel">Monitor</span>
                   </button>
                 </div>
 
-                <!-- 4-Layer Synchronized Overdub Deck -->
+                <div class="key-hint" id="keyHint" role="status" hidden></div>
+                <p hidden role="alert" id="captureHelp" style="color:var(--accent-lumen);line-height:1.5"></p>
+                <div class="take-strip">
+                  <strong id="takeCount">Layers</strong>
+                  <button type="button" class="btn-accent btn-compact" id="addTake" hidden>+ Overdub</button>
+                  <button type="button" class="btn-text" id="allTakes" aria-expanded="true" aria-controls="layersDeck">Collapse</button>
+                </div>
                 <div class="layers-deck" id="layersDeck" role="list" aria-label="4 audio overdub layers"></div>
 
                 <!-- Progressive Disclosure 1: Optional Vocal Effects (Messina — Bypassed by default) -->
                 <details class="studio-disclosure" id="messinaEffectsDisclosure">
                   <summary class="studio-disclosure-summary">
-                    <span>Vocal Effects · Messina Harmonizer</span>
-                    <span class="mono-num disclosure-meta" id="messinaStatusSummary">Bypassed (Dry)</span>
+                    <span>Vocal harmony</span>
+                    <span class="mono-num disclosure-meta" id="messinaStatusSummary">Off</span>
                   </summary>
                   <div class="studio-disclosure-body">
                     <div class="panel-header-row">
@@ -322,10 +326,11 @@
                 <!-- Progressive Disclosure 2: Audio Input, Calibration & Memory -->
                 <details class="studio-disclosure" id="overdubSettingsDisclosure">
                   <summary class="studio-disclosure-summary">
-                    <span>Input Source, Latency Calibration &amp; Memory</span>
+                    <span>Mic &amp; timing</span>
                     <span class="mono-num disclosure-meta" id="memoryBudgetText">0.0 MB RAM</span>
                   </summary>
                   <div class="studio-disclosure-body">
+                    <span id="metaFormatDisplay" class="mono-num">48 kHz / 24-bit WAV</span>
                     <div class="capture-config-grid">
                       <div class="config-field">
                         <label for="audioInputSelect" class="field-label">Input Source</label>
@@ -346,7 +351,7 @@
 
                     <div class="overdub-calibration-row">
                       <div class="slider-label-row">
-                        <label for="overdubOffsetSlider" class="field-label">Overdub Latency Trim</label>
+                        <label for="overdubOffsetSlider" class="field-label">Adjust overdub timing</label>
                         <span class="mono-num slider-val" id="overdubOffsetVal">35 ms</span>
                       </div>
                       <input
@@ -367,7 +372,7 @@
                       <span id="mimeSupportLabel" class="mono-num">Container ready</span>
                     </div>
                     <p class="disclosure-note">
-                      Use wired headphones for low-latency overdubs — Bluetooth headsets switch to 16 kHz call mode during duplex mic capture.
+                      Wired headphones help reduce bleed and delay. Bluetooth can change mic quality.
                     </p>
                   </div>
                 </details>
@@ -379,14 +384,11 @@
               <section class="dsp-panel" aria-label="Lyrics and Arrangement Notes">
                 <div class="panel-header-row">
                   <div>
-                    <h2 class="section-heading">Lyrics &amp; Session Notes</h2>
-                    <p class="section-sub">
-                      Capture phrases and arrangement cues alongside your takes.
-                    </p>
+                    <h2 class="section-heading"><svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h15v18H5zM3 7h4M3 12h4M3 17h4M11 8h5M11 12h5"/></svg>Lyrics &amp; notes</h2>
                   </div>
                   <div class="inline-action-group">
                     <button type="button" class="btn-text" id="insertMarkerBtn">+ Time</button>
-                    <button type="button" class="btn-secondary btn-compact" id="captureQuickSaveBtn">Save Spark</button>
+                    <button type="button" class="btn-secondary btn-compact" id="captureQuickSaveBtn">Save</button>
                   </div>
                 </div>
 
@@ -394,24 +396,18 @@
                   <button type="button" class="shortcut-btn" data-marker="[Verse]">Verse</button>
                   <button type="button" class="shortcut-btn" data-marker="[Chorus]">Chorus</button>
                   <button type="button" class="shortcut-btn" data-marker="[Bridge]">Bridge</button>
-                  <button type="button" class="shortcut-btn" data-marker="[Harmony Cue]">Harmony Cue</button>
+                  <button type="button" class="shortcut-btn" data-marker="[Harmony Cue]">Harmony</button>
                 </div>
 
                 <label for="lyricsTextarea" class="sr-only">Lyrics and arrangement notes</label>
                 <textarea
                   id="lyricsTextarea"
                   class="lyrics-editor"
-                  placeholder="Write vocal phrases, chord transitions, or production notes before the spark fades..."
-                >[Verse]
-Half-light on the platform glass
-Holding one note till the freight rolls past
-
-[Harmony Cue]
-Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
+                  placeholder="A lyric, a chord change, a thought…"></textarea>
 
                 <div class="lyrics-footer">
-                  <span class="mono-num" id="lyricsWordCount">27 words</span>
-                  <span id="autoSaveStatus">Stored locally in IndexedDB</span>
+                  <span class="mono-num" id="lyricsWordCount">0 words</span>
+                  <span id="autoSaveStatus">Ready to save locally</span>
                 </div>
               </section>
             </div>
@@ -427,7 +423,7 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
             <section class="dsp-panel" aria-label="Instrument Browser and Quick Controls">
               <div class="panel-header-row">
                 <div>
-                  <h2 class="section-heading">Play Instruments</h2>
+                  <h2 class="section-heading">Instrument</h2>
                   <p class="section-sub" id="activeInstrumentDesc">
                     Warm EP · Studio tine electric piano
                   </p>
@@ -453,12 +449,15 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
                 </div>
               </div>
 
+              <details class="studio-disclosure compact-fold"><summary class="studio-disclosure-summary">Change instrument</summary>
               <!-- Instrument Category Filter -->
               <div class="category-bar" id="instrumentCategoryBar" role="group" aria-label="Instrument categories"></div>
 
               <!-- Selectable Instrument Grid -->
               <div class="instrument-grid" id="instrumentGrid" role="listbox" aria-label="Available instruments"></div>
 
+              </details>
+              <details class="studio-disclosure compact-fold"><summary class="studio-disclosure-summary">Tone, echo &amp; level</summary>
               <!-- Quick Musical Tone Controls -->
               <div class="dsp-sliders-grid dsp-sliders-3">
                 <div class="slider-control">
@@ -485,15 +484,16 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
                   <input type="range" id="playVolumeSlider" min="0" max="100" step="1" value="88" class="studio-slider" />
                 </div>
               </div>
+            </details>
             </section>
 
-            <!-- 8 Expressive Performance Pads + Playable MIDI Keyboard -->
+            <!-- Pads &amp; keys + Playable MIDI Keyboard -->
             <section class="dsp-panel" aria-label="Performance Pads and Playable Keyboard">
               <div class="panel-header-row">
                 <div>
-                  <h2 class="section-heading">8 Expressive Performance Pads</h2>
+                  <h2 class="section-heading">Pads &amp; keys</h2>
                   <p class="section-sub" id="padsModeCaption">
-                    Multi-touch velocity pads · Tap lower on pad for harder hit · Maps directly to Numark Mixtrack II Ch 1 pads.
+                    Tap lower for a harder hit.
                   </p>
                 </div>
                 <span class="mono-num disclosure-meta" id="padsInstrumentBadge">Melodic Scale</span>
@@ -544,12 +544,12 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
             </section>
 
             <!-- Compact Multi-Track 16-Step Sequencer -->
-            <section class="dsp-panel" aria-label="Multi-Track 16-Step Sequencer">
+            <details class="studio-disclosure studio-disclosure-card compact-fold"><summary class="studio-disclosure-summary">Build a beat</summary><section class="dsp-panel" aria-label="Multi-Track 16-Step Sequencer">
               <div class="panel-header-row">
                 <div>
                   <h2 class="section-heading">16-Step Sequencer</h2>
                   <p class="section-sub">
-                    Tap any step to cycle Off / Hit / Accent with live audition. Exports real <span class="mono-num">.mid</span>.
+                    Tap to cycle through rest, hit and accent.
                   </p>
                 </div>
                 <div class="inline-action-group">
@@ -583,15 +583,15 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
               </div>
 
               <div class="seq-tracks-list" id="seqTracksList" role="grid" aria-label="Sequencer tracks"></div>
-            </section>
+            </section></details>
 
             <!-- Chord Pads & Progression -->
-            <section class="dsp-panel" aria-label="Chord Pads and Progression">
+            <details class="studio-disclosure studio-disclosure-card compact-fold"><summary class="studio-disclosure-summary">Play chords</summary><section class="dsp-panel" aria-label="Chord Pads and Progression">
               <div class="panel-header-row">
                 <div>
-                  <h2 class="section-heading">Chord Pads &amp; Session Progression</h2>
+                  <h2 class="section-heading">Progression</h2>
                   <p class="section-sub">
-                    Tap chords to audition, build your progression, and steer Messina or Forge accompaniment.
+                    Tap a chord to hear it and add it.
                   </p>
                 </div>
                 <div class="inline-action-group">
@@ -612,12 +612,12 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
                 <div class="rhythm-grid" id="rhythmGrid" aria-label="16-step captured rhythm grid"></div>
                 <p class="rhythm-caption mono-num" id="rhythmSummary">0/16 steps active</p>
               </div>
-            </section>
+            </section></details>
 
             <!-- Collapsible Standalone Hardware MIDI & Numark Mixtrack II Drawer -->
             <details class="studio-disclosure studio-disclosure-card" id="midiControllerDisclosure">
               <summary class="studio-disclosure-summary">
-                <span>Hardware MIDI Controller &amp; Numark Mixtrack II Learn</span>
+                <span>MIDI</span>
                 <span class="mono-num disclosure-meta" id="midiSummaryMeta">Ready · Numark Profile</span>
               </summary>
               <div class="studio-disclosure-body">
@@ -687,14 +687,15 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
             <section class="dsp-panel" aria-label="Forge Musical Sketch Controls">
               <div class="panel-header-row">
                 <div>
-                  <h2 class="section-heading">Forge Musical Sketches</h2>
+                  <h2 class="section-heading">Sketches</h2>
                   <p class="section-sub">
-                    36 distinct playable arrangements. Preview freely without overwriting your takes, lock favorite parts, and send straight to Play.
+                    Listen first. Open a sketch in Play to edit it.
                   </p>
                 </div>
                 <span class="mono-num disclosure-meta" id="forgeCountLabel">36 sketches</span>
               </div>
 
+              <details class="studio-disclosure compact-fold"><summary class="studio-disclosure-summary">Choose a style &amp; feel</summary>
               <!-- Style & Mood Filters -->
               <div class="forge-controls-grid">
                 <div class="config-field">
@@ -734,6 +735,7 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
                 </button>
               </div>
 
+              </details>
               <!-- Active Sketch Spotlight + Part Locks + Primary Actions -->
               <div class="forge-active-card" id="forgeActiveCard">
                 <div class="forge-active-top">
@@ -747,11 +749,7 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
                     </p>
                   </div>
 
-                  <div class="part-locks-group" role="group" aria-label="Part locks">
-                    <button type="button" class="kb-ctrl-btn" id="lockChordsBtn" aria-pressed="false">Lock Chords</button>
-                    <button type="button" class="kb-ctrl-btn" id="lockDrumsBtn" aria-pressed="false">Lock Drums</button>
-                    <button type="button" class="kb-ctrl-btn" id="lockBassBtn" aria-pressed="false">Lock Bass</button>
-                  </div>
+                  
                 </div>
 
                 <div class="forge-chord-preview mono-num" id="forgeChordPreview">Am7 · Fmaj7 · G7 · Em7</div>
@@ -761,7 +759,7 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
                     Listen
                   </button>
                   <button type="button" class="btn-secondary" id="forgeCreateBtn">
-                    Create
+                    Shuffle
                   </button>
                   <button type="button" class="btn-secondary" id="forgeVariationBtn">
                     Try a variation
@@ -777,6 +775,14 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
                   </button>
                 </div>
 
+                <details class="compact-fold part-options">
+                  <summary>Keep parts fixed</summary>
+                  <div class="part-locks-group" role="group" aria-label="Part locks">
+                    <button type="button" class="kb-ctrl-btn" id="lockChordsBtn" aria-pressed="false">Lock Chords</button>
+                    <button type="button" class="kb-ctrl-btn" id="lockDrumsBtn" aria-pressed="false">Lock Drums</button>
+                    <button type="button" class="kb-ctrl-btn" id="lockBassBtn" aria-pressed="false">Lock Bass</button>
+                  </div>
+                </details>
                 <!-- Saved Branches Row -->
                 <div class="forge-branches-row is-hidden" id="forgeBranchesRow">
                   <span class="field-label">Branches:</span>
@@ -784,17 +790,19 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
                 </div>
               </div>
 
+              <details class="studio-disclosure compact-fold"><summary class="studio-disclosure-summary">Browse sketches</summary>
               <!-- Selectable 36-Sketch Grid -->
               <div class="forge-sketch-grid" id="forgeSketchGrid" role="listbox" aria-label="Forge musical sketches"></div>
+            </details>
             </section>
 
             <!-- Collapsible Functional Noodle Chart Signal Router -->
             <details class="studio-disclosure studio-disclosure-card" id="noodleChartDisclosure">
               <summary class="studio-disclosure-summary">
-                <span>Noodle Chart · Live Audio Signal Routing</span>
+                <span>Toolbox · Audio routing</span>
                 <span class="mono-num disclosure-meta" id="noodleSummaryMeta">4 active cables</span>
               </summary>
-              <div class="studio-disclosure-body">
+              <div class="studio-disclosure-body"><h3 class="section-heading">Noodle Chart</h3>
                 <div class="panel-header-row">
                   <div>
                     <p class="section-sub">
@@ -911,9 +919,6 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
                 <button type="button" class="btn-secondary" id="exportJsonBtn">
                   Contract JSON
                 </button>
-                <button type="button" class="btn-secondary" id="exportSourceZipBtn">
-                  App Source (.zip)
-                </button>
               </div>
 
               <details class="studio-disclosure" id="contractPreviewDisclosure">
@@ -986,6 +991,15 @@ Drop into Cmaj7 -> Am7 swell on Layer 2 double</textarea>
       <div class="toast-region" id="toastRegion" role="status" aria-live="polite"></div>
     </div>
 
+    <dialog id="replaceTake" aria-labelledby="replaceTitle" aria-describedby="replaceInfo">
+      <h2 id="replaceTitle"></h2>
+      <p id="replaceInfo">A new recording will replace this take when you stop. Your other layers will stay intact.</p>
+      <div>
+        <button type="button" class="btn-secondary" id="keepTake" autofocus>Cancel</button>
+        <button type="button" class="btn-primary" id="startReplacement">Record again</button>
+      </div>
+    </dialog>
     <script type="module" src="/js/app.js"></script>
   </body>
 </html>
+

@@ -44,7 +44,8 @@ export class LumenRenderer {
     this.isRunning = false;
     this.isHidden = typeof document !== 'undefined' ? document.hidden : false;
     this.lastFrameTime = 0;
-    this.frameInterval = 1000 / 60; // Strict 60fps cap
+    this.mobile = Boolean(window.matchMedia?.('(pointer: coarse)').matches);
+    this.frameInterval = 1000 / (this.mobile ? 30 : 60);
     this.phase = 0;
     this.width = 0;
     this.height = 0;
@@ -88,7 +89,10 @@ export class LumenRenderer {
   resize() {
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, this.mobile ? 1.25 : 2);
+    if (this.width === rect.width && this.height === rect.height && this.dpr === dpr) return;
+    this.dpr = dpr;
+    this.standby = null;
     this.width = rect.width;
     this.height = rect.height;
     this.canvas.width = Math.round(rect.width * this.dpr);
@@ -191,6 +195,35 @@ export class LumenRenderer {
     return h - bottomPad - norm * (h - topPad - bottomPad);
   }
 
+  // Static interference pattern on the idle scope. Rebuild only on resize.
+  _drawStandby(ctx, w, h) {
+    if (!this.standby) {
+      const sheet = document.createElement('canvas');
+      sheet.width = this.canvas.width;
+      sheet.height = this.canvas.height;
+      const pen = sheet.getContext('2d');
+      pen.scale(this.dpr, this.dpr);
+      const strands = w < 500 ? 16 : 25;
+      for (let j = 0; j <= strands; j++) {
+        const t = j / strands;
+        pen.beginPath();
+        for (let i = 0; i <= 360; i++) {
+          const x = i / 360;
+          const envelope = Math.sin(Math.PI * x) ** 1.25 * (w < 620 ? 0.61 : 1);
+          const a = Math.sin(19 * x - 3.8 * t + 0.4);
+          const b = Math.sin(32 * x + 2.5 * t + 0.7);
+          const y = 0.5 + envelope * (0.235 * a + 0.115 * b + 0.045 * Math.sin(8 * x + 5 * t));
+          pen.lineTo(w * x, h * y);
+        }
+        pen.strokeStyle = `rgba(246,${Math.round(141 + t * 58)},${Math.round(77 + t * 35)},${0.28 + 0.52 * t})`;
+        pen.lineWidth = j === strands ? 1.6 : 0.85;
+        pen.stroke();
+      }
+      this.standby = sheet;
+    }
+    ctx.drawImage(this.standby, 0, 0, w, h);
+  }
+
   _render(dt) {
     const ctx = this.ctx;
     const w = this.width;
@@ -216,7 +249,7 @@ export class LumenRenderer {
     }
 
     // 1. Deep matte studio obsidian backdrop
-    ctx.fillStyle = '#111318';
+    ctx.fillStyle = '#101113';
     ctx.fillRect(0, 0, w, h);
 
     // 2. Radial Lumen phosphor aura (amber during harmony/play, vermilion during recording)
@@ -226,18 +259,31 @@ export class LumenRenderer {
     const auraScale = this.visualMode === 'immersive' ? 0.56 : 0.42;
     const auraRadius = Math.min(w, h) * (auraScale + energy * 0.38);
 
-    const grad = ctx.createRadialGradient(centerX, centerY, 4, centerX, centerY, auraRadius);
-    if (this.isRecording) {
-      grad.addColorStop(0, `rgba(232, 93, 63, ${0.24 + energy * 0.24})`);
-      grad.addColorStop(0.55, `rgba(232, 93, 63, ${0.06 + energy * 0.09})`);
-      grad.addColorStop(1, 'rgba(17, 19, 24, 0)');
+    const standby = this.visualMode === 'waveform' && !this.isRecording &&
+      !this.harmonizerEnabled && !hasLiveAudio;
+    if (this.visualMode === 'waveform') {
+      ctx.fillStyle = 'rgba(237,222,193,.048)';
+      for (let x = w / 2 % 48; x < w; x += 48) ctx.fillRect(Math.floor(x), 0, 1, h);
+      for (let y = h / 2 % 32; y < h; y += 32) ctx.fillRect(0, Math.floor(y), w, 1);
+      ctx.fillStyle = 'rgba(237,222,193,.24)';
+      for (let x = 0; x < w; x += 12) {
+        const tick = x % 60 === 0 ? 8 : 3;
+        ctx.fillRect(x, (h - tick) / 2, 1, tick);
+      }
     } else {
-      grad.addColorStop(0, `rgba(229, 181, 103, ${0.15 + energy * 0.24})`);
-      grad.addColorStop(0.55, `rgba(229, 181, 103, ${0.04 + energy * 0.07})`);
-      grad.addColorStop(1, 'rgba(17, 19, 24, 0)');
+      const grad = ctx.createRadialGradient(centerX, centerY, 4, centerX, centerY, auraRadius);
+      if (this.isRecording) {
+        grad.addColorStop(0, `rgba(232, 93, 63, ${0.24 + energy * 0.24})`);
+        grad.addColorStop(0.55, `rgba(232, 93, 63, ${0.06 + energy * 0.09})`);
+        grad.addColorStop(1, 'rgba(17, 19, 24, 0)');
+      } else {
+        grad.addColorStop(0, `rgba(229, 181, 103, ${0.15 + energy * 0.24})`);
+        grad.addColorStop(0.55, `rgba(229, 181, 103, ${0.04 + energy * 0.07})`);
+        grad.addColorStop(1, 'rgba(17, 19, 24, 0)');
+      }
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
     }
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, w, h);
 
     // 2b. Optional Immersive concentric resonance rings
     if (this.visualMode === 'immersive') {
@@ -274,7 +320,7 @@ export class LumenRenderer {
     ctx.fillStyle = this.isRecording
       ? `rgba(232, 93, 63, ${this.visualMode === 'spectrum' ? 0.38 : 0.22})`
       : `rgba(229, 181, 103, ${this.visualMode === 'spectrum' ? 0.34 : 0.16})`;
-    for (let i = 0; i < binCount; i++) {
+    for (let i = 0; !standby && i < binCount; i++) {
       let rawVal = 0;
       if (hasLiveAudio) {
         const srcIdx = Math.min(this.fftBuffer.length - 1, Math.floor(i * 3.5));
@@ -288,7 +334,9 @@ export class LumenRenderer {
     }
 
     // 5. Primary acoustic waveform ribbon
-    if (this.visualMode !== 'spectrum') {
+    if (standby) {
+      this._drawStandby(ctx, w, h);
+    } else if (this.visualMode !== 'spectrum') {
       ctx.beginPath();
       const waveSamples = 180;
       const stepX = w / (waveSamples - 1);
@@ -304,12 +352,12 @@ export class LumenRenderer {
         const idleWave =
           Math.sin(this.phase * 1.4 + i * 0.065) * 0.012 +
           Math.sin(this.phase * 0.7 - i * 0.03) * 0.008;
-        const y = centerY + (sample + idleWave) * ampScale;
+        const y = centerY + (hasLiveAudio ? sample : idleWave) * ampScale;
         if (i === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }
       ctx.lineWidth = 2;
-      ctx.strokeStyle = this.isRecording ? 'rgba(241, 121, 95, 0.92)' : 'rgba(242, 241, 236, 0.82)';
+      ctx.strokeStyle = this.isRecording ? 'rgba(241, 121, 95, 0.92)' : 'rgba(244, 192, 112, 0.92)';
       ctx.stroke();
     }
 

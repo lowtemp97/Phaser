@@ -1178,10 +1178,6 @@ export class ForgePreviewPlayer {
     this.energy = 0.65;
     this.locks = { chords: false, drums: false, bass: false };
 
-    this.stepIndex = 0;
-    this.barIndex = 0;
-    this.nextTime = 0;
-    this.timerId = null;
   }
 
   attach(audioCtx, instruments) {
@@ -1202,18 +1198,10 @@ export class ForgePreviewPlayer {
     this.humanFeel = humanFeel;
     this.energy = energy;
     this.isPlaying = true;
-    this.stepIndex = 0;
-    this.barIndex = 0;
-    this.nextTime = this.audioCtx.currentTime + 0.04;
-    this.timerId = setInterval(() => this._tick(), 25);
     this.onStateChange({ playing: true, sketchId: sketch.id });
   }
 
   stop() {
-    if (this.timerId !== null) {
-      clearInterval(this.timerId);
-      this.timerId = null;
-    }
     const wasPlaying = this.isPlaying;
     this.isPlaying = false;
     if (wasPlaying) {
@@ -1222,22 +1210,11 @@ export class ForgePreviewPlayer {
     }
   }
 
-  _tick() {
-    if (!this.isPlaying || !this.audioCtx || !this.sketch) return;
-    while (this.nextTime < this.audioCtx.currentTime + 0.1) {
-      this._scheduleStep(this.barIndex, this.stepIndex, this.nextTime);
-      const bpm = Math.max(40, Math.min(220, Number(this.sketch.bpm) || 100));
-      const sixteenth = 60 / bpm / 4;
-      const swingDelta = sixteenth * ((this.sketch.swing || 0) / 100) * 0.45;
-      const dur = this.stepIndex % 2 === 0 ? sixteenth + swingDelta : sixteenth - swingDelta;
-      this.nextTime += Math.max(0.035, dur);
-
-      this.stepIndex++;
-      if (this.stepIndex >= 16) {
-        this.stepIndex = 0;
-        this.barIndex = (this.barIndex + 1) % Math.max(1, this.sketch.chords.length);
-      }
-    }
+  scheduleTick(index, at, unit) {
+    if (!this.isPlaying || !this.sketch) return;
+    const bar = Math.floor(index / 16) % Math.max(1, this.sketch.chords.length);
+    const delay = index % 2 ? unit * (this.sketch.swing || 0) * 0.0045 : 0;
+    this._scheduleStep(bar, index % 16, at + delay);
   }
 
   _scheduleStep(barIdx, stepIdx, baseTime) {
@@ -1252,7 +1229,8 @@ export class ForgePreviewPlayer {
       const phraseLift = stepIdx === 0 ? 8 : stepIdx === 8 ? 4 : -4;
       const energyShift = Math.round((this.energy - 0.5) * 26);
       const rand = Math.round((Math.random() - 0.5) * 14 * this.humanFeel);
-      return Math.max(28, Math.min(122, base + phraseLift + energyShift + rand));
+      // Reserve headroom when drums, bass and chord attacks coincide.
+      return Math.round(0.8 * Math.max(28, Math.min(122, base + phraseLift + energyShift + rand)));
     };
 
     const t = Math.max(this.audioCtx.currentTime + 0.005, baseTime + jitter());

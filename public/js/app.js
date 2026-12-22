@@ -1,3 +1,6 @@
+import { TONICS } from './key-estimator.js';
+import { KeyHint } from './key-hint.js';
+import { renderSketches, renderSpotlight } from './forge-view.js';
 /**
  * Phaser — Unified Creative Workspace Controller (app.js)
  * Coordinates:
@@ -17,6 +20,7 @@ import {
   midiToFreq,
   midiToNoteName,
 } from './capture-engine.js';
+import { Transport } from './transport.js';
 import { LumenRenderer } from './lumen-renderer.js';
 import {
   DRUM_PAD_SLOTS,
@@ -44,6 +48,7 @@ import {
   createMusicalVariation,
 } from './forge-sketches.js';
 import {
+  DEFAULT_LAYER_NAMES,
   PhaserStore,
   buildChordsMidiBytes,
   buildDawNotesText,
@@ -74,6 +79,13 @@ const KEY_ROOTS = {
   'Eb Major': { root: 51, minor: false },
   'Bb Major': { root: 46, minor: false },
 };
+
+for (const [i, note] of TONICS.entries()) {
+  const root = i > 3 ? 36+i : 48+i;
+  KEY_ROOTS[note+' Major'] ??= {root,minor:false};
+  KEY_ROOTS[note+' Minor'] ??= {root,minor:true};
+  KEY_ROOTS[note+' Mixolydian'] = {root,minor:false,mixolydian:true};
+}
 
 const INSTRUMENT_CATEGORIES = ['All', 'Plucks', 'Warm Keys', 'Basses', 'Pads', 'Leads', 'Percussion', 'Textures'];
 
@@ -159,6 +171,11 @@ function getKeyChords(keyName) {
         { roman: 'VII', offset: 10, intervals: [0, 4, 7, 14], suffix: 'add9' },
       ];
 
+  if (cfg.mixolydian) {
+    defs[0] = { roman: 'I', offset: 0, intervals: [0,4,7,10], suffix: '7' };
+    defs[2] = { roman: '♭VII', offset: 10, intervals: [0,4,7], suffix: '' };
+    defs[4] = { roman: 'v', offset: 7, intervals: [0,3,7,10], suffix: 'm7' };
+  }
   return defs.map((d) => {
     const base = r + d.offset;
     const midi = d.intervals.map((iv) => base + iv);
@@ -177,6 +194,7 @@ function getKeyScaleMidiNotes(keyName, baseOctave = 3) {
   const pitchClass = ((cfg.root % 12) + 12) % 12;
   const startMidi = (baseOctave + 1) * 12 + pitchClass;
   const intervals = cfg.minor ? [0, 2, 3, 5, 7, 8, 10, 12] : [0, 2, 4, 5, 7, 9, 11, 12];
+  if (cfg.mixolydian) intervals[6] = 10;
   return intervals.map((iv) => Math.max(24, Math.min(96, startMidi + iv)));
 }
 
@@ -399,7 +417,6 @@ class PhaserApp {
       exportMidiBtn: document.getElementById('exportMidiBtn'),
       exportPatternMidiBtn: document.getElementById('exportPatternMidiBtn'),
       exportJsonBtn: document.getElementById('exportJsonBtn'),
-      exportSourceZipBtn: document.getElementById('exportSourceZipBtn'),
       manifestByteSize: document.getElementById('manifestByteSize'),
       contractJsonPreview: document.getElementById('contractJsonPreview'),
 
@@ -464,24 +481,31 @@ class PhaserApp {
     this.activeWorkspace = 'capture';
     this.activeInstrumentCategory = 'All';
     this.armedLayerIndex = 0;
+    this.showEmptyLayers = true;
     this.countInEnabled = false;
     this.monitorEnabled = false;
     this.seedAuditioning = false;
     this.tapTimestamps = [];
-    this.progTimer = null;
+    this.transport = new Transport();
     this.progPlayingIdx = -1;
     this.recTimer = null;
     this.recStartEpoch = 0;
     this.autoSaveTimer = null;
+    this._activeTake = null;
+    this._takeSeq = 0;
+    this._saveChain = Promise.resolve();
+    this._sessionTransitionInProgress = false;
+    this._resetRevisions();
     this.pendingConfirmKey = null;
     this.pendingConfirmTimer = null;
     this.cachedVaultSparks = [];
 
     // Keyboard & Pad Multi-Touch State
     this.midiStandaloneRec = false;
-    this.midiCaptureOriginMs = 0;
+    this.midiCaptureOriginMs = null;
     this.activeKeyboardNotes = new Set();
     this.activeMidiNoteStarts = new Map();
+    this.pendingKeys = new Map();
     this.activePadPointers = new Map(); // pointerId -> { padIndex, midi, voiceKey }
     this.activePadIndices = new Set();
     this.activeStepVisual = -1;
@@ -602,17 +626,12 @@ class PhaserApp {
   /* =========================================================
      Single AudioContext Unlock & Attachment
      ========================================================= */
-  async _ensureUnlocked(notify = false) {
-    if (this.engine.isUnlocked) {
-      this._attachSubEngines();
-      this.el.audioUnlockBar.classList.add('is-hidden');
-      if (this.engine.audioCtx && this.engine.audioCtx.state === 'suspended') {
-        await this.engine.audioCtx.resume();
-      }
-      return true;
-    }
+  async _ensureUnlocked(notify = false, capture = false) {
     try {
-      const info = await this.engine.unlockAudio();
+      const ctx = this.engine.audioCtx;
+      if (this.engine.isUnlocked && ctx?.state === 'running' &&
+          this.instruments.initialized && (!capture || this.engine.workletNode)) return true;
+      const info = await this.engine.unlockAudio({ capture });
       this.lumen.setAnalyser(this.engine.analyser);
       this._attachSubEngines();
 
@@ -664,7 +683,7 @@ class PhaserApp {
      ========================================================= */
   _initPwaLifecycle() {
     if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('/sw.js').catch(() => {});
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
     }
 
     if (this.isIOS && !this.isStandalone) {
@@ -693,7 +712,7 @@ class PhaserApp {
       this.el.offlineSep.classList.toggle('is-hidden', !offline);
       this.el.offlineStatusText.classList.toggle('is-hidden', !offline);
       if (notify) {
-        this.showToast(offline ? 'Offline mode active — local audio & IndexedDB ready' : 'Back online');
+        this.showToast(offline ? 'Offline · Saving on this device' : 'Back online');
       }
     };
     syncOnline(false);
@@ -726,9 +745,11 @@ class PhaserApp {
 
     this.el.topNavLinks.forEach((l) => {
       l.classList.toggle('is-active', l.dataset.workspace === workspaceId);
+      l.setAttribute('aria-current', l.dataset.workspace === workspaceId ? 'page' : 'false');
     });
     this.el.mobNavBtns.forEach((b) => {
       b.classList.toggle('is-active', b.dataset.workspace === workspaceId);
+      b.setAttribute('aria-current', b.dataset.workspace === workspaceId ? 'page' : 'false');
     });
     this.el.workspacePanels.forEach((p) => {
       p.classList.toggle('is-active', p.dataset.workspacePanel === workspaceId);
@@ -771,10 +792,14 @@ class PhaserApp {
 
     // Lumen Toolbar
     this.el.lumenModeBtns.forEach((btn) => {
+      btn.setAttribute('aria-pressed', String(btn.classList.contains('is-active')));
       btn.addEventListener('click', () => {
         const mode = btn.dataset.lumenMode;
         this.lumen.setVisualMode(mode);
-        this.el.lumenModeBtns.forEach((b) => b.classList.toggle('is-active', b === btn));
+        this.el.lumenModeBtns.forEach((b) => {
+          b.classList.toggle('is-active', b === btn);
+          b.setAttribute('aria-pressed', String(b === btn));
+        });
       });
     });
     this.el.lumenExpandBtn.addEventListener('click', () => {
@@ -794,8 +819,30 @@ class PhaserApp {
       this._scheduleAutoSave();
     });
 
+    for (const key of Object.keys(KEY_ROOTS)) {
+      if (![...this.el.keySelect.options].some(o => o.value === key)) {
+        this.el.keySelect.add(new Option(key,key));
+      }
+    }
+    this.keyHint = new KeyHint(document.getElementById('keyHint'),
+      () => this._isCaptureLocked() || this._sessionTransitionInProgress,
+      key => {
+        // Unlike the manual preset selector, keep the player's existing chart.
+        this.spark.key = key;
+        this.el.keySelect.value = key;
+        this._renderChordPads();
+        this._renderPerformancePads();
+        this._updateForgeSessionHint();
+        if (this.forgeMatchSession) this._refreshForgeSketchWithAdaptation();
+        this._updateHeaderMeta();
+        this._updateContractInspector();
+        this._scheduleAutoSave();
+        this._refreshKeyHint();
+        this.showToast(key+' · Kept your chords and audio');
+      });
     this.el.keySelect.addEventListener('change', () => {
       this.spark.key = this.el.keySelect.value;
+      this._refreshKeyHint();
       const chords = getKeyChords(this.spark.key);
       this.spark.activeChord = chords[0];
       this.spark.progression = [chords[0], chords[5], chords[3], chords[4]];
@@ -823,20 +870,45 @@ class PhaserApp {
     });
 
     this.el.tapTempoBtn.addEventListener('click', () => this._handleTapBeat());
+    document.getElementById('stopAllBtn').addEventListener('click', () => this._stopAll());
     this.el.sharedTransportBtn.addEventListener('click', () => this._toggleSharedTransport());
     this.el.newSparkBtn.addEventListener('click', () => this._createNewSpark());
 
     // Capture Controls
+    this.el.partName = document.getElementById('partName');
+    this.el.partName.addEventListener('input', () => {
+      const idx = this.armedLayerIndex;
+      this.spark.layers[idx].name = this.el.partName.value.trim() || DEFAULT_LAYER_NAMES[idx];
+      const label = this.el.layersDeck.querySelector('.is-armed .layer-title-line span');
+      if (label) label.textContent = this._partTitle(idx);
+      this._scheduleAutoSave();
+    });
+    this.el.partName.addEventListener('keydown', e => {
+      if (e.key === 'Enter') this.el.partName.blur();
+    });
+    this.el.addTake = document.getElementById('addTake');
+    this.el.allTakes = document.getElementById('allTakes');
+    this.el.takeCount = document.getElementById('takeCount');
+    this.el.addTake.addEventListener('click', () => this._armOverdub());
+    this.el.allTakes.addEventListener('click', () => {
+      this.showEmptyLayers = !this.showEmptyLayers;
+      this._renderLayersDeck();
+    });
     this.el.recordBtn.addEventListener('click', () => this._toggleRecording());
     this.el.playTakeBtn.addEventListener('click', () => this._toggleAudioMixPlayback());
     this.el.countInToggleBtn.addEventListener('click', () => {
       this.countInEnabled = !this.countInEnabled;
       this.el.countInToggleBtn.setAttribute('aria-pressed', String(this.countInEnabled));
-      this.el.countInLabel.textContent = this.countInEnabled ? 'Count-In: 4' : 'Count-In Off';
+      this.el.countInLabel.textContent = this.countInEnabled ? '4 beats' : 'Count-in';
     });
     this.el.monitorToggleBtn.addEventListener('click', () => this._toggleMonitor());
 
     this.el.audioInputSelect.addEventListener('change', async () => {
+      if (this._isCaptureLocked() || this._inputChanging) {
+        this.el.audioInputSelect.value = this.engine.selectedDeviceId;
+        return;
+      }
+      this._inputChanging = true;
       const val = this.el.audioInputSelect.value;
       const label = this.el.audioInputSelect.selectedOptions[0]?.textContent || 'Audio Input';
       try {
@@ -847,7 +919,7 @@ class PhaserApp {
       } catch (err) {
         this.showToast(err.message);
         this.el.audioInputSelect.value = this.engine.selectedDeviceId;
-      }
+      } finally { this._inputChanging = false; }
     });
 
     this.el.bitDepthSelect.addEventListener('change', () => {
@@ -886,6 +958,10 @@ class PhaserApp {
       this._updateContractInspector();
     });
     this.el.seedModeSelect.addEventListener('change', () => {
+      if (this._activeTake?.seed) {
+        this.el.seedModeSelect.value = this.spark.seedMode;
+        return;
+      }
       this.spark.seedMode = this.el.seedModeSelect.value;
       if (this.seedAuditioning) {
         this.engine.setSeedTone({ active: true, mode: this.spark.seedMode, freq: this.spark.activeChord.rootFreq });
@@ -909,7 +985,7 @@ class PhaserApp {
       const tc = this.el.recordTimecode.textContent || '00:00.0';
       this._insertTextIntoLyrics(`\n[${tc}] `);
     });
-    this.el.captureQuickSaveBtn.addEventListener('click', () => this._persistCurrentSpark(true));
+    this.el.captureQuickSaveBtn.addEventListener('click', () => this._persistCurrentSpark(true).catch(() => {}));
 
     // Play Workspace: Quick Tone, Hold, Panic
     this.el.playSustainBtn.addEventListener('click', () => {
@@ -971,7 +1047,7 @@ class PhaserApp {
       this.el.midiRecToggleBtn.setAttribute('aria-pressed', String(this.midiStandaloneRec));
       this.el.midiRecToggleBtn.textContent = this.midiStandaloneRec ? 'Stop MIDI' : 'Rec MIDI';
       if (this.midiStandaloneRec) {
-        this.midiCaptureOriginMs = 0;
+        this.midiCaptureOriginMs = this.transport.mode ? this.transport.epoch * 1000 : null;
         this.showToast('MIDI recording armed — play pads or keys to capture');
       } else {
         this._flushOpenMidiNotes();
@@ -979,8 +1055,9 @@ class PhaserApp {
       this._updateMidiKbSummary();
     });
     this.el.clearMidiNotesBtn.addEventListener('click', () => {
+      this.activeMidiNoteStarts.clear();
       this.spark.playedMidiNotes = [];
-      this.midiCaptureOriginMs = 0;
+      this.midiCaptureOriginMs = null;
       this._updateMidiKbSummary();
       this._updateContractInspector();
       this._scheduleAutoSave();
@@ -1168,7 +1245,7 @@ class PhaserApp {
     });
 
     // Sparks Vault & Export
-    this.el.saveCurrentSparkBtn.addEventListener('click', () => this._persistCurrentSpark(true));
+    this.el.saveCurrentSparkBtn.addEventListener('click', () => this._persistCurrentSpark(true).catch(() => {}));
     this.el.sparksSearchInput.addEventListener('input', () => this._renderVaultList());
     this.el.topExportBtn.addEventListener('click', () => this._exportDawZip());
     this.el.exportZipBtn.addEventListener('click', () => this._exportDawZip());
@@ -1176,9 +1253,6 @@ class PhaserApp {
     this.el.exportMidiBtn.addEventListener('click', () => this._exportMidi());
     this.el.exportPatternMidiBtn.addEventListener('click', () => this._exportSequencerMidi());
     this.el.exportJsonBtn.addEventListener('click', () => this._exportJson());
-    if (this.el.exportSourceZipBtn) {
-      this.el.exportSourceZipBtn.addEventListener('click', () => this._downloadSourceBundle());
-    }
     this.el.copyContractBtn.addEventListener('click', () => this._copyContractJson());
 
     // QWERTY Playable Keyboard + Global Release Safety
@@ -1189,6 +1263,7 @@ class PhaserApp {
     };
 
     window.addEventListener('keydown', (e) => {
+      if (this.replaceDialog?.open) return;
       const tag = document.activeElement?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.code === 'Space' && tag !== 'BUTTON') {
@@ -1219,37 +1294,135 @@ class PhaserApp {
   /* =========================================================
      Shared Transport & Tap Tempo
      ========================================================= */
-  async _toggleSharedTransport() {
-    await this._ensureUnlocked(false);
-    const anyPlaying = this.engine.isPlaying || this.sequencer.isPlaying || this.forgePreview.isPlaying;
-    if (anyPlaying) {
-      this.engine.stopPlayback();
-      this.sequencer.stop();
-      this.forgePreview.stop();
-      this.el.playTakeLabel.textContent = 'Play Mix';
-      this._syncSharedTransportButton();
-      return;
-    }
+  _playing() {
+    return Boolean(this.pendingPlay || this.transport.mode || this.engine.isPlaying ||
+      this.forgePreview.isPlaying || this._activeTake);
+  }
 
-    if (this._hasAnyRecordedLayer()) {
-      const started = await this.engine.playLayers(this.spark.layers, {
-        onEnded: () => {
-          this.el.playTakeLabel.textContent = 'Play Mix';
-          this._syncSharedTransportButton();
-        },
-      });
-      if (started) {
-        this.el.playTakeLabel.textContent = 'Stop Mix';
-      }
-    }
-    this.sequencer.start();
-    this._syncSharedTransportButton();
+  _toggleSharedTransport() {
+    return this._playing() ? this._stopAll() : this._play('session');
   }
 
   _syncSharedTransportButton() {
-    const active = this.engine.isPlaying || this.sequencer.isPlaying;
+    const active = this._playing();
     this.el.sharedTransportBtn.setAttribute('aria-pressed', String(active));
-    this.el.sharedTransportLabel.textContent = active ? 'Stop Session' : 'Play Session';
+    this.el.sharedTransportLabel.textContent = this._activeTake?.state === 'finalizing'
+      ? 'Saving…' : active ? 'Stop' : 'Play';
+    this.el.playTakeLabel.textContent = this.engine.isPlaying ? 'Stop Mix' : 'Play Mix';
+    this.el.playProgressionBtn.textContent = ['session','chords'].includes(this.transport.mode)
+      ? 'Stop Chords' : 'Play Chords';
+  }
+
+  _silence() {
+    this.pendingPlay = false;
+    // Each lane stops independently. A failed effect must never block PCM drain.
+    const cleanup = (part, stop) => {
+      try { stop(); }
+      catch (error) { this.showToast(`Stop · ${part} · ${error.message}`); }
+    };
+    cleanup('clock', () => this.transport?.stop());
+    cleanup('pattern', () => this.sequencer.stop());
+    cleanup('preview', () => this.forgePreview.stop());
+    cleanup('layers', () => this.engine.stopPlayback());
+    cleanup('keys', () => this._releaseAllPlayVoices());
+    cleanup('instruments', () => this.instruments?.cancelSources());
+    if (this.seedAuditioning) {
+      this.seedAuditioning = false;
+      cleanup('tone', () => this.engine.setSeedTone({ active: false }));
+      this.el.auditionSeedBtn.setAttribute('aria-pressed', 'false');
+      this.el.auditionSeedBtn.textContent = 'Audition';
+    }
+    if (this.progPlayingIdx >= 0) {
+      this.progPlayingIdx = -1;
+      cleanup('chords', () => this._renderProgression());
+    }
+    cleanup('controls', () => this._syncSharedTransportButton());
+  }
+
+  _stopAll() {
+    if (this.replaceDialog?.open) this.replaceDialog.close();
+    this._silence();
+    this.midiStandaloneRec = false;
+    this.midiCaptureOriginMs = null;
+    this.el.midiRecToggleBtn.setAttribute('aria-pressed', 'false');
+    this.el.midiRecToggleBtn.textContent = 'Rec MIDI';
+    this._updateMidiKbSummary();
+    const take = this._activeTake;
+    if (!take) return;
+    if (take.state === 'preparing' || take.state === 'starting') {
+      take.cancelled = true;
+      return;
+    }
+    if (take.state === 'finalizing') return take.completion;
+    take.completion = this._finishTake();
+    return take.completion;
+  }
+
+  async _play(mode) {
+    if (this._sessionTransitionInProgress || this._isCaptureLocked()) return;
+    this._silence();
+    const run = this.transport.generation;
+    this.pendingPlay = true;
+    this._syncSharedTransportButton();
+    try {
+      if (!await this._ensureUnlocked() || run !== this.transport.generation) return;
+      this.pendingPlay = false;
+      if (mode === 'preview') {
+        this.forgePreview.start(this.forgeCurrentSketch, {
+          humanFeel: this.forgeFeel / 100, energy: this.forgeEnergy / 100,
+        });
+        const ctx = this.engine.audioCtx;
+        this.transport.start(ctx, mode, ctx.currentTime + 0.02, {
+          bpm: () => this.forgePreview.sketch.bpm,
+          step: (...args) => this.forgePreview.scheduleTick(...args),
+        });
+        return;
+      }
+      const layers = mode === 'mix' || mode === 'session' ? this.engine.prepareLayers(this.spark.layers) : null;
+      const epoch = this.engine.audioCtx.currentTime + 0.02;
+      if (layers) {
+        await this.engine.playLayers(this.spark.layers, {
+          prepared: layers, startAt: epoch, onEnded: () => this._syncSharedTransportButton(),
+        });
+        if (run !== this.transport.generation) return;
+      }
+      if (mode !== 'mix') this._startGrid(mode, epoch);
+    } catch (error) {
+      if (run === this.transport.generation) this._silence();
+      this.showToast(error.message);
+    } finally {
+      if (run === this.transport.generation) this.pendingPlay = false;
+      this._syncSharedTransportButton();
+    }
+  }
+
+  _startGrid(mode, epoch) {
+    const rhythm = mode !== 'chords';
+    if (rhythm) this.sequencer.start();
+    if (this.midiStandaloneRec) this.midiCaptureOriginMs = epoch * 1000;
+    const melodic = () => this.spark.play.instrumentId === 'studio-kit' ? 'warm-ep' : this.spark.play.instrumentId;
+    this.transport.start(this.engine.audioCtx, mode, epoch, {
+      bpm: () => this.spark.bpm,
+      step: rhythm ? (...args) => this.sequencer.scheduleTick(...args) : null,
+      notes: mode === 'session' ? this.spark.playedMidiNotes : [],
+      note: (n, atTime) => this.instruments.noteOn(n.midi, n.velocity, {
+        instrumentId: n.channel === 9 ? 'studio-kit' : melodic(),
+        atTime, durationSec: n.durationMs / 1000,
+      }),
+      chord: mode === 'pattern' ? null : (beat, at) => {
+        const list = this.spark.progression;
+        if (!list.length) return;
+        const index = beat % list.length;
+        const chord = list[index];
+        this._soundChord(chord, at);
+        return { index, chord };
+      },
+      display: ({ index, chord }) => {
+        this.progPlayingIdx = index;
+        this._applyActiveChord(chord);
+        this._renderProgression();
+      },
+    });
   }
 
   _handleTapBeat() {
@@ -1299,22 +1472,31 @@ class PhaserApp {
     if (state.unlocked) {
       this.el.audioUnlockBar.classList.add('is-hidden');
     }
-    if (state.interrupted) {
+    if (state.interrupted || state.audioState === 'interrupted' || state.audioState === 'suspended') {
       this.el.audioUnlockBar.classList.remove('is-hidden');
-      this.showToast('Audio interrupted by OS — tap Unlock Audio to resume');
+      this.showToast('Audio paused · Tap Enable sound to resume');
+    }
+    if (state.captureAborted) {
+      clearInterval(this.recTimer);
+      this._activeTake = null;
+      this._silence();
     }
     if (typeof state.recording === 'boolean') {
       this.lumen.setRecording(state.recording);
       this.el.lumenStage.classList.toggle('is-recording', state.recording);
       this.el.recordBtn.setAttribute('aria-pressed', String(state.recording));
+      this.el.recordBtn.setAttribute('aria-label', state.recording ? 'Stop recording' : this._recordLabel());
       this.el.recordBtnLabel.textContent = state.recording
         ? `Stop L${this.armedLayerIndex + 1}`
-        : `Rec Layer ${this.armedLayerIndex + 1}`;
+        : this._recordLabel();
     }
   }
 
   _handleTelemetry(t) {
     this.lumen.pushTelemetry(t);
+    const pitch = this.el.yinNoteDisplay.parentElement;
+    const hidePitch = !t.noteName || t.noteName === '--';
+    if (pitch.hidden !== hidePitch) pitch.hidden = hidePitch;
     this.el.yinNoteDisplay.textContent = t.noteName || '--';
     const centsStr = t.midi !== null ? `${t.cents >= 0 ? '+' : ''}${t.cents}¢` : '0¢';
     this.el.yinDetailDisplay.textContent =
@@ -1349,17 +1531,24 @@ class PhaserApp {
     }
   }
 
-  async _toggleRecording() {
-    if (this.engine.isCountingIn) {
+  _isCaptureLocked() {
+    return Boolean(this._activeTake || this._inputChanging || this.engine.isRecording || this.engine.isCountingIn);
+  }
+
+  async _finishTake() {
+    const current = this._activeTake;
+    if (current?.state === 'counting') {
+      this._activeTake = null;
       this.engine.cancelCountIn();
-      this.el.recordBtnLabel.textContent = `Rec Layer ${this.armedLayerIndex + 1}`;
+      this.el.recordBtnLabel.textContent = this._recordLabel();
+      this._syncSharedTransportButton();
       this.showToast('Count-in cancelled');
       return;
     }
 
-    if (this.engine.isRecording) {
-      if (this._stoppingRecording) return;
-      this._stoppingRecording = true;
+    if (current?.state === 'recording') {
+      current.state = 'finalizing';
+      this._syncSharedTransportButton();
       clearInterval(this.recTimer);
       this.recTimer = null;
       this._flushOpenMidiNotes();
@@ -1368,20 +1557,27 @@ class PhaserApp {
           overdubOffsetMs: this._activeOverdubOffsetMs || 0,
           isOverdub: Boolean(this._activeRecordingIsOverdub),
         });
+        if (current !== this._activeTake || this.spark.id !== current.sparkId) return;
         const pcm = result && (result.pcmFloat32 || result.pcmData);
         const dryPcm = result && (result.dryPcmFloat32 || result.dryPcmData);
         if (pcm && pcm.length > 0) {
-          const layer = this.spark.layers[this.armedLayerIndex];
+          const layer = this.spark.layers[current.layerIndex];
           layer.pcmFloat32 = pcm;
           layer.dryPcmFloat32 = dryPcm || null;
           layer.sampleRate = result.sampleRate;
           layer.bitDepth = this.spark.audio.bitDepth;
           layer.durationMs = result.durationMs;
-          layer.harmonizerApplied = Boolean(this.spark.harmonizer.enabled);
+          layer.harmonizerApplied = Boolean(result.harmonizerApplied);
+          if (result.seedUsed) {
+            this.spark.seedUsed = true;
+            this.spark.recordedSeedMode = result.seedMode;
+          }
+          this.spark.audio.inputDeviceLabel = result.inputDeviceLabel;
+          this._sparkRevision++;
           layer.offsetCompensatedMs = result.offsetCompensatedMs || 0;
           layer.peaks = computePeakEnvelope(pcm, 24);
 
-          if (this.armedLayerIndex === 0 || (result.hummedNotes && result.hummedNotes.length > this.spark.hummedNotes.length)) {
+          if (current.layerIndex === 0 || (result.hummedNotes && result.hummedNotes.length > this.spark.hummedNotes.length)) {
             this.spark.hummedNotes = result.hummedNotes || [];
           }
           this.spark.audio.durationMs = this.spark.layers.reduce((m, l) => Math.max(m, l.durationMs || 0), 0);
@@ -1393,104 +1589,150 @@ class PhaserApp {
           this._updateMemoryBudget();
           this._updateForgeSessionHint();
           this._updateContractInspector();
-          await this._persistCurrentSpark(false);
+          if (!await this._persistCurrentSpark(false).catch(() => false)) return;
+          // Only advance after the take has been saved.
+          const free = this.spark.layers.findIndex(l => !l.pcmFloat32?.length);
+          if (free >= 0) this.armedLayerIndex = free;
+          this._renderLayersDeck();
           const drySuffix = layer.harmonizerApplied && layer.dryPcmFloat32 ? ' + dry safety stem' : '';
-          this.showToast(`Captured Layer ${this.armedLayerIndex + 1} (${formatTimecode(result.durationMs)}${drySuffix})`);
+          this.keyHint?.update(this.spark.layers, current.layerIndex, this.spark.key);
+          this.showToast(`Captured Layer ${current.layerIndex + 1} (${formatTimecode(result.durationMs)}${drySuffix})`);
         } else {
           this.showToast('No audio samples captured — check microphone input and try again.');
         }
+      } catch (error) {
+        this.showToast(error.message || 'Unable to finish recording');
       } finally {
-        this._stoppingRecording = false;
+        if (current === this._activeTake) this._activeTake = null;
+        this._syncSharedTransportButton();
+        this._updateMidiKbSummary();
       }
-      return;
     }
+  }
 
-    const ok = await this._ensureUnlocked(false);
-    if (!ok) return;
+  _confirmReplacement(layer) {
+    const dialog = this.replaceDialog = document.getElementById('replaceTake');
+    const spark = this.spark;
+    const index = this.armedLayerIndex;
+    const audio = layer.pcmFloat32;
+    document.getElementById('replaceTitle').textContent = `Replace ${this._partTitle(index)}?`;
+    const start = document.getElementById('startReplacement');
+    document.getElementById('keepTake').onclick = () => dialog.close();
+    dialog.onclose = () => {
+      if (!dialog.open) start.onclick = null;
+    };
+    start.onclick = () => {
+      if (!dialog.open) return;
+      dialog.close();
+      if (this.spark !== spark || this.armedLayerIndex !== index ||
+          spark.layers[index] !== layer || layer.pcmFloat32 !== audio ||
+          this._activeTake || this._sessionTransitionInProgress || this._isCaptureLocked()) {
+        this.showToast('Selection changed. Select the take again.');
+        return;
+      }
+      // Keep microphone access in the confirmation button's user gesture.
+      this._toggleRecording(audio);
+    };
+    dialog.showModal();
+  }
 
-    // Stop Forge preview & active mix playback before mic capture so nothing bleeds unintentionally
-    this.forgePreview.stop();
-    if (this.engine.isPlaying) {
-      this.engine.stopPlayback();
-      this.el.playTakeLabel.textContent = 'Play Mix';
-      this._syncSharedTransportButton();
+  async _toggleRecording(confirmedAudio = null) {
+    if (this.replaceDialog?.open) return;
+    if (this._activeTake) return this._stopAll();
+    if (this._sessionTransitionInProgress || this._isCaptureLocked()) return;
+    const selected = this.spark.layers[this.armedLayerIndex];
+    if (selected.pcmFloat32?.length && selected.pcmFloat32 !== confirmedAudio) {
+      return this._confirmReplacement(selected);
     }
-
-    if (this.countInEnabled) {
-      const completed = await this.engine.playCountIn(this.spark.bpm, (beat) => {
-        this.lumen.triggerCountInBeat(beat);
-        this.el.recordBtnLabel.textContent = `Count ${beat}...`;
-      });
-      if (!completed) return;
-    }
-
-    const otherPopulated = this.spark.layers.filter(
-      (l, idx) => idx !== this.armedLayerIndex && l.pcmFloat32 && l.pcmFloat32.length > 0
-    );
-    this._activeRecordingIsOverdub = otherPopulated.length > 0;
-    this._activeOverdubOffsetMs = this._activeRecordingIsOverdub ? this.spark.overdubOffsetMs : 0;
-
+    const mode = this.transport.mode === 'preview' ? null : this.transport.mode;
+    this._silence();
+    const take = {
+      id: ++this._takeSeq, sparkId: this.spark.id, layerIndex: this.armedLayerIndex,
+      state: 'preparing', seed: this.engine.selectedDeviceId === 'seed-voice',
+    };
+    this._activeTake = take;
+    this._syncSharedTransportButton();
+    const help = document.getElementById('captureHelp');
+    help.hidden = true;
     try {
-      await this.engine.startRecording({
+      const ready = this._ensureUnlocked(false);
+      if (!take.seed && this.engine.inputTrack?.readyState !== 'live') {
+        this.el.recordBtnLabel.textContent = 'Allow mic…';
+        await this.engine.connectInputDevice(this.engine.selectedDeviceId, '', () => take.cancelled);
+      }
+      if (!await ready || take.cancelled) return;
+
+      if (this.countInEnabled) {
+        take.state = 'counting';
+        const completed = await this.engine.playCountIn(this.spark.bpm, (beat) => {
+          this.lumen.triggerCountInBeat(beat);
+          this.el.recordBtnLabel.textContent = `Count ${beat}...`;
+        });
+        if (!completed || this._activeTake !== take) return;
+      }
+
+      const otherPopulated = this.spark.layers.filter(
+        (l, idx) => idx !== take.layerIndex && l.pcmFloat32 && l.pcmFloat32.length > 0
+      );
+      this._activeRecordingIsOverdub = otherPopulated.length > 0;
+      this._activeOverdubOffsetMs = this._activeRecordingIsOverdub ? this.spark.overdubOffsetMs : 0;
+
+      take.state = 'starting';
+      const timing = await this.engine.startRecording({
+        cancelled: () => take.cancelled || this._activeTake !== take,
         backingLayers: this.spark.layers,
-        armedIndex: this.armedLayerIndex,
+        armedIndex: take.layerIndex, seedMode: this.spark.seedMode,
       });
-      this.recStartEpoch = performance.now();
+      if (this._activeTake !== take || !timing) return;
+      take.state = 'recording';
+      this.recStartEpoch = timing.syncStartAt * 1000;
+      if (take.cancelled) return await this._stopAll();
+      if (mode) this._startGrid(mode, timing.syncStartAt);
+      this._syncSharedTransportButton();
+      this._updateMidiKbSummary();
       this.recTimer = setInterval(() => {
-        const elapsed = performance.now() - this.recStartEpoch;
+        const elapsed = Math.max(0, this.engine.audioCtx.currentTime * 1000 - this.recStartEpoch);
         this.el.recordTimecode.textContent = formatTimecode(elapsed);
       }, 100);
     } catch (err) {
-      this.showToast(err.message || 'Recording failed to start.');
+      if (this._activeTake === take && take.state === 'recording') await this._stopAll();
+      else if (this._activeTake === take && this.engine.isRecording) this.engine.abortRecording();
+      help.textContent = err.message || 'Recording failed to start.';
+      help.hidden = false;
+    } finally {
+      if (this._activeTake === take && take.state !== 'recording') {
+        this.el.recordBtnLabel.textContent = this._recordLabel();
+        this._activeTake = null;
+        this._syncSharedTransportButton();
+      }
     }
   }
 
-  async _toggleAudioMixPlayback() {
-    const ok = await this._ensureUnlocked(false);
-    if (!ok) return;
-
-    if (this.engine.isPlaying) {
-      this.engine.stopPlayback();
-      this.el.playTakeLabel.textContent = 'Play Mix';
-      this._syncSharedTransportButton();
-      return;
-    }
-
-    if (!this._hasAnyRecordedLayer()) {
-      this.showToast('Record at least one layer first to play the mix.');
-      return;
-    }
-
-    const started = await this.engine.playLayers(this.spark.layers, {
-      onEnded: () => {
-        this.el.playTakeLabel.textContent = 'Play Mix';
-        this._syncSharedTransportButton();
-      },
-    });
-    if (started) {
-      this.el.playTakeLabel.textContent = 'Stop Mix';
-      this._syncSharedTransportButton();
-    }
+  _toggleAudioMixPlayback() {
+    if (this.engine.isPlaying) return this._stopAll();
+    if (!this._hasAnyRecordedLayer()) return this.showToast('Record at least one layer first to play the mix.');
+    return this._play('mix');
   }
 
   async _toggleMonitor() {
-    const ok = await this._ensureUnlocked(false);
+    const ok = await this._ensureUnlocked(false, true);
     if (!ok) return;
     this.monitorEnabled = !this.monitorEnabled;
     this.engine.setMonitorEnabled(this.monitorEnabled);
     this.el.monitorToggleBtn.setAttribute('aria-pressed', String(this.monitorEnabled));
-    this.el.monitorBtnLabel.textContent = this.monitorEnabled ? 'Monitor On' : 'Monitor Off';
+    this.el.monitorBtnLabel.textContent = this.monitorEnabled ? 'Listening' : 'Monitor';
   }
 
-  _setHarmonizerEnabled(enabled) {
+  _setHarmonizerEnabled(enabled, save = true) {
     this.spark.harmonizer.enabled = Boolean(enabled);
     this.el.harmOnBtn.classList.toggle('is-active', enabled);
     this.el.harmOffBtn.classList.toggle('is-active', !enabled);
-    this.el.messinaStatusSummary.textContent = enabled ? 'Active (4-Voice + Dry)' : 'Bypassed (Dry)';
+    this.el.messinaStatusSummary.textContent = enabled ? 'On · 4 voices' : 'Off';
+    this.el.lumenStage.classList.toggle('with-harmony', enabled);
     this.lumen.setHarmonizerEnabled(enabled);
     this.engine.setDspParams({ harmonizerEnabled: enabled });
     this._updateContractInspector();
-    this._scheduleAutoSave();
+    if (save) this._scheduleAutoSave();
   }
 
   _setHarmonyMixPct(pct) {
@@ -1512,10 +1754,10 @@ class PhaserApp {
   }
 
   async _toggleSeedAudition() {
-    const ok = await this._ensureUnlocked(false);
-    if (!ok) return;
+    const run = this.transport.generation;
+    const ok = await this._ensureUnlocked(false, true);
+    if (!ok || run !== this.transport.generation || this._activeTake?.seed) return;
     this.seedAuditioning = !this.seedAuditioning;
-    if (this.seedAuditioning) this.spark.seedUsed = true;
     this.el.auditionSeedBtn.setAttribute('aria-pressed', String(this.seedAuditioning));
     this.el.auditionSeedBtn.textContent = this.seedAuditioning ? 'Stop Tone' : 'Audition';
     this.engine.setSeedTone({
@@ -1544,12 +1786,51 @@ class PhaserApp {
     }, 3200);
   }
 
+  _armOverdub() {
+    if (this._isCaptureLocked() || this._sessionTransitionInProgress) return;
+    const next = this.spark.layers.findIndex(layer => !layer.pcmFloat32?.length);
+    if (next < 0) return;
+    this.armedLayerIndex = next;
+    this._renderLayersDeck();
+    this.el.recordBtn.focus({ preventScroll: true });
+    this.showToast(`Layer ${next + 1} ready. Tap Record to overdub.`);
+  }
+
+  _partTitle(idx) {
+    const layer = this.spark.layers[idx];
+    return layer.name === DEFAULT_LAYER_NAMES[idx] ? `Layer ${idx + 1}` : `${idx + 1}. ${layer.name}`;
+  }
+
+  _recordLabel() {
+    const n = this.armedLayerIndex + 1;
+    return this.spark.layers[n - 1]?.pcmFloat32?.length ? `Replace ${n}` : this._hasAnyRecordedLayer() ? `Overdub ${n}` : `Record ${n}`;
+  }
+
+  _refreshKeyHint() {
+    this.keyHint?.update(this.spark.layers, this.armedLayerIndex, this.spark.key);
+  }
+
   _renderLayersDeck() {
+    this._refreshKeyHint();
+    const used = this.spark.layers.filter(layer => layer.pcmFloat32?.length).length;
+    const armed = this.spark.layers[this.armedLayerIndex];
+    const next = this.armedLayerIndex + 1;
+    document.getElementById('takeGuide').textContent = armed.pcmFloat32?.length
+      ? used === this.spark.layers.length ? 'All layers full · ' + next + ' selected' : 'Layer ' + next + ' selected'
+      : used ? 'Add a part · Layer ' + next : 'First take · Layer ' + next;
+    this.el.partName.value = armed.name === DEFAULT_LAYER_NAMES[next - 1] ? '' : armed.name;
+    this.el.takeCount.textContent = `Layers · ${used}/${this.spark.layers.length}`;
+    this.el.addTake.hidden = !armed?.pcmFloat32?.length || used === this.spark.layers.length;
+    this.el.allTakes.hidden = used === this.spark.layers.length;
+    this.el.allTakes.textContent = this.showEmptyLayers ? 'Collapse' : 'Show all';
+    this.el.allTakes.setAttribute('aria-expanded', String(Boolean(this.showEmptyLayers)));
     this.el.layersDeck.innerHTML = '';
 
     this.spark.layers.forEach((layer, idx) => {
+      const empty = !layer.pcmFloat32?.length;
+      if (empty && !this.showEmptyLayers && idx !== this.armedLayerIndex) return;
       const row = document.createElement('div');
-      row.className = 'layer-row';
+      row.className = empty ? 'layer-row empty-layer' : 'layer-row';
       row.setAttribute('role', 'listitem');
       if (idx === this.armedLayerIndex) row.classList.add('is-armed');
       if (layer.muted) row.classList.add('is-muted');
@@ -1562,12 +1843,12 @@ class PhaserApp {
       const titleLine = document.createElement('span');
       titleLine.className = 'layer-title-line';
       const nameSpan = document.createElement('span');
-      nameSpan.textContent = `${idx + 1}. ${layer.name}`;
+      nameSpan.textContent = this._partTitle(idx);
       titleLine.appendChild(nameSpan);
       if (idx === this.armedLayerIndex) {
         const armedTag = document.createElement('span');
         armedTag.className = 'layer-arm-tag';
-        armedTag.textContent = 'Armed';
+        armedTag.textContent = 'Selected';
         titleLine.appendChild(armedTag);
       }
 
@@ -1575,16 +1856,18 @@ class PhaserApp {
       subLine.className = 'layer-sub-line mono-num';
       if (layer.durationMs > 0) {
         const dryNote = layer.harmonizerApplied && layer.dryPcmFloat32 ? ' · +Dry' : '';
-        subLine.textContent = `${formatTimecode(layer.durationMs)} · ${layer.bitDepth}-bit${dryNote}`;
+        subLine.textContent = `${formatTimecode(layer.durationMs)}${dryNote}`;
+        armBtn.title = `${layer.bitDepth}-bit WAV`;
       } else {
-        subLine.textContent = idx === 0 ? 'Lead anchor · Empty' : 'Overdub slot · Empty';
+        subLine.textContent = idx !== this.armedLayerIndex ? 'Tap to select' : used ? 'Ready to overdub' : 'Ready to record';
       }
 
       armBtn.append(titleLine, subLine);
       armBtn.addEventListener('click', () => {
+        if (this._isCaptureLocked()) return;
         this.armedLayerIndex = idx;
         if (!this.engine.isRecording) {
-          this.el.recordBtnLabel.textContent = `Rec Layer ${idx + 1}`;
+          this.el.recordBtnLabel.textContent = this._recordLabel();
         }
         this._renderLayersDeck();
       });
@@ -1657,9 +1940,11 @@ class PhaserApp {
       clearBtn.title = `Clear Layer ${idx + 1}`;
       clearBtn.disabled = layer.durationMs === 0;
       clearBtn.addEventListener('click', () => {
+        if (this._isCaptureLocked()) return;
         this._requestInlineConfirm(
           confirmKey,
           () => {
+            if (this._isCaptureLocked()) return;
             layer.pcmFloat32 = null;
             layer.dryPcmFloat32 = null;
             layer.peaks = [];
@@ -1676,14 +1961,19 @@ class PhaserApp {
         );
       });
 
+      muteBtn.setAttribute('aria-label', muteBtn.title);
+      soloBtn.setAttribute('aria-label', soloBtn.title);
+      muteBtn.setAttribute('aria-pressed', String(Boolean(layer.muted)));
+      soloBtn.setAttribute('aria-pressed', String(Boolean(layer.solo)));
       controls.append(muteBtn, soloBtn, gainSlider, clearBtn);
       row.append(armBtn, waveWrap, controls);
       this.el.layersDeck.appendChild(row);
     });
 
+    this.el.recordBtn.setAttribute('aria-label', this.engine.isRecording ? 'Stop recording' : this._recordLabel());
     this.el.playTakeBtn.disabled = !this._hasAnyRecordedLayer();
     if (!this.engine.isRecording && !this.engine.isCountingIn) {
-      this.el.recordBtnLabel.textContent = `Rec Layer ${this.armedLayerIndex + 1}`;
+      this.el.recordBtnLabel.textContent = this._recordLabel();
     }
   }
 
@@ -1791,25 +2081,12 @@ class PhaserApp {
       btn.className = `perf-pad${this.activePadIndices.has(pad.index) ? ' is-active' : ''}`;
       btn.dataset.padIndex = String(pad.index);
 
-      const top = document.createElement('span');
-      top.className = 'perf-pad-top';
-      const idxSpan = document.createElement('span');
-      idxSpan.className = 'perf-pad-index mono-num';
-      idxSpan.textContent = `PAD ${pad.index + 1}`;
-      const midiSpan = document.createElement('span');
-      midiSpan.className = 'perf-pad-midi mono-num';
-      midiSpan.textContent = pad.midiHint;
-      top.append(idxSpan, midiSpan);
-
       const labelSpan = document.createElement('span');
       labelSpan.className = 'perf-pad-label';
       labelSpan.textContent = pad.label;
 
-      const subSpan = document.createElement('span');
-      subSpan.className = 'perf-pad-sub mono-num';
-      subSpan.textContent = pad.sub;
-
-      btn.append(top, labelSpan, subSpan);
+      btn.title = [`Pad ${pad.index + 1}`, pad.midiHint, pad.sub].filter(Boolean).join(' · ');
+      btn.append(labelSpan);
 
       btn.addEventListener('pointerdown', async (e) => {
         e.preventDefault();
@@ -1848,11 +2125,19 @@ class PhaserApp {
     const btnEl = this.el.perfPadGrid.querySelector(`[data-pad-index="${padIndex}"]`);
 
     if (active) {
-      await this._ensureUnlocked(false);
+      const run = this.transport.generation;
+      const press = { padIndex, midi: pad.midi, voiceKey };
+      if (pointerId !== null) this.activePadPointers.set(pointerId, press);
+      const ready = await this._ensureUnlocked(false);
+      if (pointerId !== null && this.activePadPointers.get(pointerId) !== press) return;
+      if (!ready || run !== this.transport.generation) {
+        if (pointerId !== null) this.activePadPointers.delete(pointerId);
+        return;
+      }
       this.activePadIndices.add(padIndex);
-      if (btnEl) btnEl.classList.add('is-active');
-      if (pointerId !== null) {
-        this.activePadPointers.set(pointerId, { padIndex, midi: pad.midi, voiceKey });
+      if (btnEl) {
+        btnEl.style.setProperty('--strike', String(0.12 + velocity / 420));
+        btnEl.classList.add('is-active');
       }
 
       if (pad.isDrum) {
@@ -1942,7 +2227,13 @@ class PhaserApp {
   }
 
   async _triggerPlayNoteOn(midi, velocity = 98) {
-    await this._ensureUnlocked(false);
+    const run = this.transport.generation;
+    const press = {};
+    this.pendingKeys.set(midi, press);
+    const ready = await this._ensureUnlocked(false);
+    if (this.pendingKeys.get(midi) !== press) return;
+    this.pendingKeys.delete(midi);
+    if (!ready || run !== this.transport.generation) return;
     this.activeKeyboardNotes.add(midi);
     this.instruments.noteOn(midi, velocity);
     this.lumen.triggerPerformanceBurst(velocity / 127, true);
@@ -1970,6 +2261,7 @@ class PhaserApp {
   }
 
   _triggerPlayNoteOff(midi) {
+    this.pendingKeys.delete(midi);
     if (!this.activeKeyboardNotes.has(midi)) return;
     this.activeKeyboardNotes.delete(midi);
     this.instruments.noteOff(midi);
@@ -1989,7 +2281,9 @@ class PhaserApp {
     this.activeKeyboardNotes.clear();
     this.activePadIndices.clear();
     this.activePadPointers.clear();
+    this.pendingKeys.clear();
     this.instruments.panic();
+    this.instruments.setSustain(this.spark.play.sustain);
     this._syncKeyboardKeyHighlights();
     this.el.perfPadGrid.querySelectorAll('.perf-pad.is-active').forEach((el) => el.classList.remove('is-active'));
     this._updateMidiKbSummary();
@@ -1998,13 +2292,7 @@ class PhaserApp {
   _triggerPanic() {
     this.spark.play.sustain = false;
     this.el.playSustainBtn.setAttribute('aria-pressed', 'false');
-    this._releaseAllPlayVoices();
-    this.sequencer.stop();
-    this.forgePreview.stop();
-    this.engine.stopPlayback();
-    this.el.playTakeLabel.textContent = 'Play Mix';
-    this._syncSharedTransportButton();
-    this.showToast('Panic: all ringing voices stopped');
+    return this._stopAll();
   }
 
   _syncKeyboardKeyHighlights() {
@@ -2020,11 +2308,11 @@ class PhaserApp {
 
   _recordMidiNoteStart(midi, velocity, channel = 0) {
     if (!this._isMidiCaptureActive()) return;
-    const now = performance.now();
+    const now = this.engine.audioCtx.currentTime * 1000;
     if (this.engine.isRecording) {
       this.activeMidiNoteStarts.set(midi, { startEpoch: now, originEpoch: this.recStartEpoch, velocity, channel });
     } else {
-      if (!this.midiCaptureOriginMs) this.midiCaptureOriginMs = now;
+      if (this.midiCaptureOriginMs == null) this.midiCaptureOriginMs = now;
       this.activeMidiNoteStarts.set(midi, { startEpoch: now, originEpoch: this.midiCaptureOriginMs, velocity, channel });
     }
   }
@@ -2033,9 +2321,9 @@ class PhaserApp {
     const entry = this.activeMidiNoteStarts.get(midi);
     if (!entry) return;
     this.activeMidiNoteStarts.delete(midi);
-    const origin = entry.originEpoch || entry.startEpoch;
+    const origin = entry.originEpoch ?? entry.startEpoch;
     const startMs = Math.max(0, Math.round(entry.startEpoch - origin));
-    const durationMs = Math.max(80, Math.round(performance.now() - entry.startEpoch));
+    const durationMs = Math.max(80, Math.round(this.engine.audioCtx.currentTime * 1000 - entry.startEpoch));
     this.spark.playedMidiNotes.push({
       midi,
       startMs,
@@ -2051,10 +2339,10 @@ class PhaserApp {
 
   _recordOneShotMidiNote(midi, velocity, channel = 9) {
     if (!this._isMidiCaptureActive()) return;
-    const now = performance.now();
+    const now = this.engine.audioCtx.currentTime * 1000;
     const origin = this.engine.isRecording
       ? this.recStartEpoch
-      : (this.midiCaptureOriginMs || (this.midiCaptureOriginMs = now));
+      : (this.midiCaptureOriginMs ?? (this.midiCaptureOriginMs = now));
     this.spark.playedMidiNotes.push({
       midi,
       startMs: Math.max(0, Math.round(now - origin)),
@@ -2074,6 +2362,7 @@ class PhaserApp {
   }
 
   _updateMidiKbSummary() {
+    if (!this.el.midiKbSummary) return;
     const count = (this.spark.playedMidiNotes || []).length;
     const modeLabel = this.engine.isRecording
       ? 'Recording MIDI (locked to audio take)'
@@ -2086,16 +2375,8 @@ class PhaserApp {
   /* =========================================================
      Play Workspace: 16-Step Sequencer
      ========================================================= */
-  async _toggleSequencerPlayback() {
-    await this._ensureUnlocked(false);
-    if (this.sequencer.isPlaying) {
-      this.sequencer.stop();
-    } else {
-      this.forgePreview.stop();
-      this.sequencer.start();
-    }
-    this._syncSequencerControlsUI();
-    this._syncSharedTransportButton();
+  _toggleSequencerPlayback() {
+    return this.sequencer.isPlaying ? this._stopAll() : this._play('pattern');
   }
 
   _syncSequencerControlsUI() {
@@ -2169,7 +2450,8 @@ class PhaserApp {
         stepBtn.textContent = lvl === 2 ? '!' : String(s + 1);
         stepBtn.setAttribute('aria-label', `${track.name} step ${s + 1}`);
         stepBtn.addEventListener('click', async () => {
-          await this._ensureUnlocked(false);
+          const run = this.transport.generation;
+          if (!await this._ensureUnlocked(false) || run !== this.transport.generation) return;
           this.sequencer.cycleStep(tIdx, s);
           this._renderSequencerTracks();
           this._scheduleAutoSave();
@@ -2392,15 +2674,19 @@ class PhaserApp {
       this.engine.setHarmonizerChord(chordObj.freqs, chordObj.rootFreq, false);
     }
     if (audition && this.instruments.initialized) {
-      chordObj.midi.forEach((m, idx) => {
-        this.instruments.noteOn(m, 78, {
-          instrumentId: this.spark.play.instrumentId === 'studio-kit' ? 'warm-ep' : this.spark.play.instrumentId,
-          atTime: this.engine.audioCtx.currentTime + idx * 0.014,
-          durationSec: 0.72,
-        });
-      });
-      this.lumen.triggerPerformanceBurst(0.55, true);
+      this._soundChord(chordObj, this.engine.audioCtx.currentTime);
     }
+  }
+
+  _soundChord(chordObj, at) {
+    chordObj.midi.forEach((m, idx) => {
+      this.instruments.noteOn(m, 78, {
+        instrumentId: this.spark.play.instrumentId === 'studio-kit' ? 'warm-ep' : this.spark.play.instrumentId,
+        atTime: at + idx * 0.014,
+        durationSec: 0.72,
+      });
+    });
+    this.lumen.triggerPerformanceBurst(0.55, true);
   }
 
   _renderChordPads() {
@@ -2419,7 +2705,8 @@ class PhaserApp {
       sym.textContent = ch.symbol;
       btn.append(roman, sym);
       btn.addEventListener('click', async () => {
-        await this._ensureUnlocked(false);
+        const run = this.transport.generation;
+        if (!await this._ensureUnlocked(false) || run !== this.transport.generation) return;
         this._applyActiveChord(ch, true);
         if (this.spark.progression.length < 8) {
           this.spark.progression.push(ch);
@@ -2459,29 +2746,9 @@ class PhaserApp {
     });
   }
 
-  async _toggleProgressionPlayback() {
-    await this._ensureUnlocked(false);
-    if (this.progTimer !== null) {
-      clearInterval(this.progTimer);
-      this.progTimer = null;
-      this.progPlayingIdx = -1;
-      this.el.playProgressionBtn.textContent = 'Play Chords';
-      this._renderProgression();
-      return;
-    }
-    if (!this.spark.progression.length) return;
-    const barMs = Math.round((60000 / this.spark.bpm) * 2);
-    let idx = 0;
-    const playStep = () => {
-      const ch = this.spark.progression[idx % this.spark.progression.length];
-      this.progPlayingIdx = idx % this.spark.progression.length;
-      this._applyActiveChord(ch, true);
-      this._renderProgression();
-      idx++;
-    };
-    this.el.playProgressionBtn.textContent = 'Stop Chords';
-    playStep();
-    this.progTimer = setInterval(playStep, barMs);
+  _toggleProgressionPlayback() {
+    if (['session', 'chords'].includes(this.transport.mode)) return this._stopAll();
+    if (this.spark.progression.length) return this._play('chords');
   }
 
   _renderRhythmGrid() {
@@ -2570,71 +2837,29 @@ class PhaserApp {
   }
 
   _renderForgeSketches() {
-    const list = this._getFilteredForgeSketches();
-    this.el.forgeCountLabel.textContent = `${list.length} of ${FORGE_SKETCHES.length} sketches`;
-    this.el.forgeSketchGrid.innerHTML = '';
-
-    for (const sk of list) {
-      const card = document.createElement('button');
-      card.type = 'button';
-      card.className = `sketch-card${sk.id === this.spark.forge.activeSketchId ? ' is-selected' : ''}`;
-      card.setAttribute('role', 'option');
-      card.setAttribute('aria-selected', String(sk.id === this.spark.forge.activeSketchId));
-
-      const title = document.createElement('span');
-      title.className = 'sketch-card-title';
-      title.textContent = sk.name;
-
-      const meta = document.createElement('span');
-      meta.className = 'sketch-card-meta mono-num';
-      meta.textContent = `${sk.style} · ${sk.mood} · ${sk.bpm} BPM · ${sk.key}`;
-
-      const desc = document.createElement('span');
-      desc.className = 'sketch-card-desc';
-      desc.textContent = sk.grooveNote;
-
-      card.append(title, meta, desc);
-      card.addEventListener('click', () => this._selectForgeSketch(sk));
-      this.el.forgeSketchGrid.appendChild(card);
-    }
+    renderSketches(this.el, {
+      list: this._getFilteredForgeSketches(),
+      total: FORGE_SKETCHES.length,
+      activeId: this.spark.forge.activeSketchId,
+      onSelect: sketch => this._selectForgeSketch(sketch),
+    });
   }
 
   _renderForgeActiveSpotlight() {
-    const sk = this.forgeCurrentSketch;
-    this.el.forgeActiveName.textContent = sk.name + (this.forgeVariantCounter > 0 ? ` (Var ${this.forgeVariantCounter})` : '');
-    this.el.forgeActiveMeta.textContent = `${sk.style} · ${sk.mood} · ${sk.bpm} BPM · ${sk.key}`;
-    this.el.forgeActiveGroove.textContent = sk.grooveNote;
-    this.el.forgeChordPreview.textContent = sk.chords.map((c) => c.symbol).join('  ·  ');
-    this.el.forgeUndoBtn.disabled = this.forgeUndoStack.length === 0;
-
-    // Branches list
-    const branches = this.spark.forge.branches || [];
-    this.el.forgeBranchesRow.classList.toggle('is-hidden', branches.length === 0);
-    this.el.forgeBranchesList.innerHTML = '';
-    branches.forEach((br, idx) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'shortcut-btn mono-num';
-      btn.textContent = `${idx + 1}. ${br.label}`;
-      btn.addEventListener('click', () => {
-        this._applyCommittedBranchSnapshot(br.snapshot);
-        this.showToast(`Switched to branch "${br.label}"`);
-      });
-      this.el.forgeBranchesList.appendChild(btn);
+    renderSpotlight(this.el, {
+      sk: this.forgeCurrentSketch,
+      variant: this.forgeVariantCounter,
+      canUndo: this.forgeUndoStack.length > 0,
+      branches: this.spark.forge.branches || [],
+      onBranch: branch => {
+        this._applyCommittedBranchSnapshot(branch.snapshot);
+        this.showToast(`Switched to branch "${branch.label}"`);
+      },
     });
   }
 
-  async _toggleForgeListen() {
-    await this._ensureUnlocked(false);
-    if (this.forgePreview.isPlaying) {
-      this.forgePreview.stop();
-      return;
-    }
-    this.sequencer.stop();
-    this.forgePreview.start(this.forgeCurrentSketch, {
-      humanFeel: this.forgeFeel / 100,
-      energy: this.forgeEnergy / 100,
-    });
+  _toggleForgeListen() {
+    return this.forgePreview.isPlaying ? this._stopAll() : this._play('preview');
   }
 
   _forgePickFreshSketch() {
@@ -2683,6 +2908,7 @@ class PhaserApp {
     this.spark.key = snap.key;
     this.spark.bpm = snap.bpm;
     this.el.keySelect.value = snap.key;
+    this._refreshKeyHint();
     this.el.bpmInput.value = String(snap.bpm);
     this.spark.progression = snap.progression;
     if (snap.progression[0]) this._applyActiveChord(snap.progression[0], false);
@@ -2714,6 +2940,7 @@ class PhaserApp {
       if (KEY_ROOTS[sk.key]) {
         this.spark.key = sk.key;
         this.el.keySelect.value = sk.key;
+        this._refreshKeyHint();
       }
       this.spark.bpm = sk.bpm;
       this.el.bpmInput.value = String(sk.bpm);
@@ -2779,7 +3006,7 @@ class PhaserApp {
     this._scheduleAutoSave();
 
     if (openPlayAfter) {
-      this.forgePreview.stop();
+      if (this.forgePreview.isPlaying) this._stopAll();
       this._switchWorkspace('play');
       this.showToast(`Opened "${sk.name}" in Play — ready to perform & edit`);
     } else {
@@ -3041,57 +3268,101 @@ class PhaserApp {
   /* =========================================================
      IndexedDB Vault (Save, Reopen, Duplicate, Confirm-Delete, Migration)
      ========================================================= */
+  _resetRevisions() {
+    this._sparkRevision = this._lastCommittedRevision = 0;
+    this._lastSaveError = null;
+  }
+
   _scheduleAutoSave() {
     clearTimeout(this.autoSaveTimer);
+    const spark = this.spark;
+    const revision = ++this._sparkRevision;
     this.el.autoSaveStatus.textContent = 'Saving locally...';
     this.autoSaveTimer = setTimeout(() => {
-      this._persistCurrentSpark(false);
+      if (spark === this.spark && revision === this._sparkRevision) {
+        this._persistCurrentSpark().catch(() => {});
+      }
     }, 850);
   }
 
-  async _persistCurrentSpark(notify = false) {
-    try {
-      this.spark.updatedAt = new Date().toISOString();
-      const serializableLayers = this.spark.layers.map((l) => {
-        const hasWet = l.pcmFloat32 && l.pcmFloat32.length > 0;
-        const hasDry = l.harmonizerApplied && l.dryPcmFloat32 && l.dryPcmFloat32.length > 0;
-        return {
-          index: l.index,
-          name: l.name,
-          gain: l.gain,
-          muted: l.muted,
-          solo: l.solo,
-          durationMs: l.durationMs,
-          sampleRate: l.sampleRate,
-          bitDepth: l.bitDepth,
-          harmonizerApplied: l.harmonizerApplied,
-          offsetCompensatedMs: l.offsetCompensatedMs,
-          peaks: l.peaks,
-          wavBlob: hasWet
-            ? new Blob([encodePcmToWav(l.pcmFloat32, l.sampleRate, l.bitDepth)], { type: 'audio/wav' })
-            : null,
-          dryWavBlob: hasDry
-            ? new Blob([encodePcmToWav(l.dryPcmFloat32, l.sampleRate, l.bitDepth)], { type: 'audio/wav' })
-            : null,
-        };
-      });
-
-      const record = {
-        ...this.spark,
-        sequencer: cloneSequencerState(this.sequencer.state),
-        noodleGraph: cloneNoodleGraph(this.spark.noodleGraph),
-        layers: serializableLayers,
-      };
-      await this.store.saveSpark(record);
-      this.el.autoSaveStatus.textContent = 'Saved in IndexedDB';
-      await this._refreshSparksVault();
-      if (notify) {
-        this.showToast(`Saved "${this.spark.title}"`);
-      }
-    } catch (err) {
-      this.el.autoSaveStatus.textContent = 'Local save unavailable';
-      if (notify) this.showToast(`Save failed: ${err.message}`);
+  async _flushPendingAutoSave() {
+    clearTimeout(this.autoSaveTimer);
+    await this._saveChain;
+    if (this._lastSaveError || this._sparkRevision !== this._lastCommittedRevision) {
+      await this._persistCurrentSpark();
     }
+    if (this._lastSaveError || this._sparkRevision !== this._lastCommittedRevision) {
+      throw new Error('Latest edits still pending');
+    }
+  }
+
+  _persistCurrentSpark(notify = false) {
+    clearTimeout(this.autoSaveTimer);
+    const spark = this.spark;
+    const revision = this._sparkRevision;
+    const save = this._saveChain.then(async () => {
+      if (this.spark !== spark || this._sparkRevision !== revision) return false;
+      try {
+        const record = this._buildSerializableSparkRecord();
+        await this.store.saveSpark(record);
+      } catch (err) {
+        if (this.spark === spark) {
+          this._lastSaveError = err;
+          this.el.autoSaveStatus.textContent = 'Unsaved — retry or export';
+          this.showToast('Save failed. Recording kept in memory.');
+        }
+        throw err;
+      }
+      if (this.spark === spark && this._sparkRevision === revision) {
+        this._lastCommittedRevision = revision;
+        this._lastSaveError = null;
+        this.el.autoSaveStatus.textContent = 'Saved locally';
+        if (notify) this.showToast('Saved ' + spark.title);
+      }
+      try {
+        await this._refreshSparksVault();
+      } catch {
+        this.showToast('Saved, but the Sparks list could not refresh.');
+      }
+      return true;
+    });
+    this._saveChain = save.catch(() => {});
+    return save;
+  }
+
+  _buildSerializableSparkRecord() {
+    this.spark.updatedAt = new Date().toISOString();
+    const serializableLayers = this.spark.layers.map((l) => {
+      const hasWet = l.pcmFloat32 && l.pcmFloat32.length > 0;
+      const hasDry = l.harmonizerApplied && l.dryPcmFloat32 && l.dryPcmFloat32.length > 0;
+      return {
+        index: l.index,
+        name: l.name,
+        gain: l.gain,
+        muted: l.muted,
+        solo: l.solo,
+        durationMs: l.durationMs,
+        sampleRate: l.sampleRate,
+        bitDepth: l.bitDepth,
+        harmonizerApplied: l.harmonizerApplied,
+        offsetCompensatedMs: l.offsetCompensatedMs,
+        peaks: l.peaks,
+        wavBlob: hasWet
+          ? new Blob([encodePcmToWav(l.pcmFloat32, l.sampleRate, l.bitDepth)], { type: 'audio/wav' })
+          : null,
+        dryWavBlob: hasDry
+          ? new Blob([encodePcmToWav(l.dryPcmFloat32, l.sampleRate, l.bitDepth)], { type: 'audio/wav' })
+          : null,
+      };
+    });
+
+    const record = {
+      ...this.spark,
+      sequencer: cloneSequencerState(this.sequencer.state),
+      noodleGraph: cloneNoodleGraph(this.spark.noodleGraph),
+      layers: serializableLayers,
+    };
+    return record;
   }
 
   async _refreshSparksVault() {
@@ -3116,7 +3387,7 @@ class PhaserApp {
       empty.className = 'empty-state';
       empty.textContent = query
         ? 'No saved sparks match your filter.'
-        : 'No sparks saved yet. Record a layer or tap Save Spark to build your offline library.';
+        : 'No sparks saved yet. Record a layer or tap Save to start your library.';
       this.el.takesList.appendChild(empty);
       return;
     }
@@ -3202,15 +3473,44 @@ class PhaserApp {
     this.showToast(`Duplicated "${src.title}"`);
   }
 
-  async _loadSparkFromVault(id) {
+  async _transition(prepare) {
+    if (this._sessionTransitionInProgress || this._isCaptureLocked()) return false;
+    this._sessionTransitionInProgress = true;
+    try {
+      this._flushOpenMidiNotes();
+      const origin = this.spark;
+      const revision = this._sparkRevision;
+      await this._flushPendingAutoSave();
+      const apply = await prepare();
+      if (!apply || this._isCaptureLocked() || this.spark !== origin ||
+          revision !== this._sparkRevision || revision !== this._lastCommittedRevision ||
+          this._lastSaveError || this.activeMidiNoteStarts.size) {
+        this.showToast('Session changed or unavailable. Kept current Spark.');
+        return false;
+      }
+      this._silence();
+      this.midiStandaloneRec = false;
+      this.el.midiRecToggleBtn.setAttribute('aria-pressed', 'false');
+      this.el.midiRecToggleBtn.textContent = 'Rec MIDI';
+      this.el.playTakeLabel.textContent = 'Play Mix';
+      this._syncSharedTransportButton();
+      apply();
+      return true;
+    } catch (err) {
+      this.showToast(err.message || 'Could not switch sessions');
+      return false;
+    } finally {
+      this._sessionTransitionInProgress = false;
+    }
+  }
+
+  _loadSparkFromVault(id) {
+    return this._transition(() => this._prepareSpark(id));
+  }
+
+  async _prepareSpark(id) {
     const record = await this.store.getSpark(id);
     if (!record) return;
-
-    this.engine.stopPlayback();
-    this.sequencer.stop();
-    this.forgePreview.stop();
-    this.el.playTakeLabel.textContent = 'Play Mix';
-    this._syncSharedTransportButton();
 
     const bitDepth = record.audio?.bitDepth || 24;
     const sampleRate = record.audio?.sampleRate || 48000;
@@ -3253,6 +3553,10 @@ class PhaserApp {
       restoredLayers[0].peaks = computePeakEnvelope(decoded.samples, 24);
     }
 
+    return () => this._openSpark(record, restoredLayers);
+  }
+
+  _openSpark(record, restoredLayers) {
     const { wavBlob: _legacy, layers: _rawLayers, ...sparkMeta } = record;
     this.spark = {
       ...sparkMeta,
@@ -3277,7 +3581,10 @@ class PhaserApp {
       hummedNotes: Array.isArray(record.hummedNotes) ? record.hummedNotes : [],
       layers: restoredLayers,
     };
+    this.armedLayerIndex = Math.max(0, restoredLayers.findIndex(l => !l.pcmFloat32?.length));
 
+    this._resetRevisions();
+    this.el.autoSaveStatus.textContent = 'Saved locally';
     this._memoryWarned = false;
     this.el.sparkTitleInput.value = this.spark.title;
     this.el.keySelect.value = KEY_ROOTS[this.spark.key] ? this.spark.key : 'C Major';
@@ -3288,7 +3595,7 @@ class PhaserApp {
     this.el.lyricsTextarea.value = this.spark.lyrics || '';
     this.el.recordTimecode.textContent = formatTimecode(this.spark.audio?.durationMs || 0);
 
-    this._setHarmonizerEnabled(this.spark.harmonizer.enabled);
+    this._setHarmonizerEnabled(this.spark.harmonizer.enabled, false);
     this.sequencer.setState(this.spark.sequencer, false);
     this.instruments.setInstrument(this.spark.play.instrumentId);
     this.instruments.applyNoodleGraph(this.spark.noodleGraph);
@@ -3315,13 +3622,10 @@ class PhaserApp {
   }
 
   _createNewSpark() {
-    this.engine.stopPlayback();
-    this.sequencer.stop();
-    this.forgePreview.stop();
-    this._releaseAllPlayVoices();
-    this.el.playTakeLabel.textContent = 'Play Mix';
-    this._syncSharedTransportButton();
+    return this._transition(() => () => this._startFreshSpark());
+  }
 
+  _startFreshSpark() {
     const key = this.el.keySelect.value || 'C Major';
     const bitDepth = Number(this.el.bitDepthSelect.value) === 16 ? 16 : 24;
     const chords = getKeyChords(key);
@@ -3360,15 +3664,18 @@ class PhaserApp {
       layers: createEmptyLayers(this.engine.sampleRate, bitDepth),
     };
 
+    this._resetRevisions();
+    this.el.autoSaveStatus.textContent = 'Ready to save locally';
     this.armedLayerIndex = 0;
-    this.midiCaptureOriginMs = 0;
+    this.showEmptyLayers = true;
+    this.midiCaptureOriginMs = null;
     this._memoryWarned = false;
     this.forgeUndoStack = [];
     this.el.sparkTitleInput.value = this.spark.title;
     this.el.lyricsTextarea.value = '';
     this.el.recordTimecode.textContent = '00:00.0';
 
-    this._setHarmonizerEnabled(false);
+    this._setHarmonizerEnabled(false, false);
     this.sequencer.setState(this.spark.sequencer, false);
     this.instruments.setInstrument('warm-ep');
     this.instruments.applyNoodleGraph(this.spark.noodleGraph);
@@ -3511,18 +3818,6 @@ class PhaserApp {
     this.showToast(`Downloaded Contract v${manifest.schemaVersion} JSON`);
   }
 
-  async _downloadSourceBundle() {
-    try {
-      const res = await fetch('/phaser-source-bundle.zip', { cache: 'no-store' });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const blob = await res.blob();
-      this._triggerDownload(blob, 'phaser-source-bundle.zip');
-      this.showToast('Downloaded phaser-source-bundle.zip');
-    } catch (err) {
-      this.showToast(`Source zip download failed: ${err.message}`);
-    }
-  }
-
   async _copyContractJson() {
     const text = this.el.contractJsonPreview.textContent || '';
     try {
@@ -3553,14 +3848,18 @@ class PhaserApp {
   }
 }
 
+export { PhaserApp };
+
 function bootPhaserApp() {
   if (window.__phaserAppBooted) return;
   window.__phaserAppBooted = true;
   new PhaserApp();
 }
 
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', bootPhaserApp, { once: true });
-} else {
-  bootPhaserApp();
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bootPhaserApp, { once: true });
+  } else {
+    bootPhaserApp();
+  }
 }
