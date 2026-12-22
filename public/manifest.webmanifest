@@ -1,14 +1,14 @@
 {
   "id": "/",
   "name": "Phaser — Mobile Audio Capture & Pre-DAW Sketchpad",
-  "short_name": "Phaser 2.5",
+  "short_name": "Phaser 2.6",
   "description": "Human-first offline mobile audio capture and 4-layer pre-DAW sketchpad with pitch-shifted Messina vocal harmonization and lossless DAW export.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#0e0f12",
-  "theme_color": "#0e0f12",
+  "background_color": "#121315",
+  "theme_color": "#121315",
   "categories": ["music", "productivity", "utilities"],
   "icons": [
     {

@@ -33,17 +33,21 @@ const js = `(() => {
   const notice = document.getElementById('mobileStatus');
   function report(error) {
     notice.hidden = false;
-    notice.textContent = 'Phaser 2.5.1 · ' + String(error?.message || error || 'Startup failed').slice(0,180);
+    notice.textContent = 'Phaser 2.6.0 · ' + String(error?.message || error || 'Startup failed').slice(0,180);
   }
   window.addEventListener('error', event => report(event.error || event.message));
   window.addEventListener('unhandledrejection', event => report(event.reason));
   document.addEventListener('DOMContentLoaded', () => { notice.hidden = true; }, {once:true});
   ${[...modules.values()].join('\n')}
 })();`.replace(/<\/script/gi, '<\\/script');
+const css = read('public/css/styles.css').replace(/url\('(\/fonts\/[\w-]+\.woff2)'\)/g, (_, path) => {
+  const bytes = readFileSync(new URL('../public' + path, import.meta.url));
+  return 'url(data:font/woff2;base64,' + bytes.toString('base64') + ')';
+});
 const html = read('index.html')
   .replace(/<link\b[^>]*>/g, '')
-  .replace('</head>', () => '<style>' + read('public/css/styles.css') + '</style></head>')
-  .replace('<body>', '<body><div id="mobileStatus" role="status" style="position:sticky;top:0;z-index:99;background:#392b25;color:#fff;padding:10px">Opening Phaser 2.5.1… If this stays here, open the downloaded HTML in a browser with JavaScript enabled.</div>')
+  .replace('</head>', () => '<style>/*' + read('public/fonts/LICENSE.txt') + '*/\n' + css + '</style></head>')
+  .replace('<body>', '<body><div id="mobileStatus" role="status" style="position:sticky;top:0;z-index:99;background:#392b25;color:#fff;padding:10px">Opening Phaser 2.6.0… If this stays here, open the downloaded HTML in a browser with JavaScript enabled.</div>')
   .replace('<script type="module" src="/js/app.js"></script>', () => '<script>' + js + '</script>');
 if (!html.includes(js)) throw new Error('Missing app entry point');
-writeFileSync('Phaser-Wave-2.5.1.html', html);
+writeFileSync('Phaser-Wave-2.6.0.html', html);

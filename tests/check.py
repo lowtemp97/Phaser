@@ -67,7 +67,7 @@ with sync_playwright() as p:
     event.value.save_as(d / "fixture.zip")
     for w, h in [(360, 800), (800, 1280), (1280, 800)]:
         a.set_viewport_size(dict(width=w, height=h))
-        for view in ["play", "forge"]:
+        for view in ["capture", "play", "forge"]:
             a.evaluate(
                 "v=>document.querySelector('[data-workspace='+v+']').click()", view
             )

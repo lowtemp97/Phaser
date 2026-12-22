@@ -481,6 +481,7 @@ class PhaserApp {
     this.activeWorkspace = 'capture';
     this.activeInstrumentCategory = 'All';
     this.armedLayerIndex = 0;
+    this.showEmptyLayers = true;
     this.countInEnabled = false;
     this.monitorEnabled = false;
     this.seedAuditioning = false;
@@ -711,7 +712,7 @@ class PhaserApp {
       this.el.offlineSep.classList.toggle('is-hidden', !offline);
       this.el.offlineStatusText.classList.toggle('is-hidden', !offline);
       if (notify) {
-        this.showToast(offline ? 'Offline mode active — local audio & IndexedDB ready' : 'Back online');
+        this.showToast(offline ? 'Offline · Saving on this device' : 'Back online');
       }
     };
     syncOnline(false);
@@ -744,9 +745,11 @@ class PhaserApp {
 
     this.el.topNavLinks.forEach((l) => {
       l.classList.toggle('is-active', l.dataset.workspace === workspaceId);
+      l.setAttribute('aria-current', l.dataset.workspace === workspaceId ? 'page' : 'false');
     });
     this.el.mobNavBtns.forEach((b) => {
       b.classList.toggle('is-active', b.dataset.workspace === workspaceId);
+      b.setAttribute('aria-current', b.dataset.workspace === workspaceId ? 'page' : 'false');
     });
     this.el.workspacePanels.forEach((p) => {
       p.classList.toggle('is-active', p.dataset.workspacePanel === workspaceId);
@@ -789,10 +792,14 @@ class PhaserApp {
 
     // Lumen Toolbar
     this.el.lumenModeBtns.forEach((btn) => {
+      btn.setAttribute('aria-pressed', String(btn.classList.contains('is-active')));
       btn.addEventListener('click', () => {
         const mode = btn.dataset.lumenMode;
         this.lumen.setVisualMode(mode);
-        this.el.lumenModeBtns.forEach((b) => b.classList.toggle('is-active', b === btn));
+        this.el.lumenModeBtns.forEach((b) => {
+          b.classList.toggle('is-active', b === btn);
+          b.setAttribute('aria-pressed', String(b === btn));
+        });
       });
     });
     this.el.lumenExpandBtn.addEventListener('click', () => {
@@ -892,7 +899,7 @@ class PhaserApp {
     this.el.countInToggleBtn.addEventListener('click', () => {
       this.countInEnabled = !this.countInEnabled;
       this.el.countInToggleBtn.setAttribute('aria-pressed', String(this.countInEnabled));
-      this.el.countInLabel.textContent = this.countInEnabled ? 'Count-In: 4' : 'Count-In Off';
+      this.el.countInLabel.textContent = this.countInEnabled ? '4 beats' : 'Count-in';
     });
     this.el.monitorToggleBtn.addEventListener('click', () => this._toggleMonitor());
 
@@ -1300,7 +1307,7 @@ class PhaserApp {
     const active = this._playing();
     this.el.sharedTransportBtn.setAttribute('aria-pressed', String(active));
     this.el.sharedTransportLabel.textContent = this._activeTake?.state === 'finalizing'
-      ? 'Saving…' : active ? 'Stop' : 'Play Session';
+      ? 'Saving…' : active ? 'Stop' : 'Play';
     this.el.playTakeLabel.textContent = this.engine.isPlaying ? 'Stop Mix' : 'Play Mix';
     this.el.playProgressionBtn.textContent = ['session','chords'].includes(this.transport.mode)
       ? 'Stop Chords' : 'Play Chords';
@@ -1467,7 +1474,7 @@ class PhaserApp {
     }
     if (state.interrupted || state.audioState === 'interrupted' || state.audioState === 'suspended') {
       this.el.audioUnlockBar.classList.remove('is-hidden');
-      this.showToast('Audio interrupted by OS — tap Unlock Audio to resume');
+      this.showToast('Audio paused · Tap Enable sound to resume');
     }
     if (state.captureAborted) {
       clearInterval(this.recTimer);
@@ -1487,6 +1494,9 @@ class PhaserApp {
 
   _handleTelemetry(t) {
     this.lumen.pushTelemetry(t);
+    const pitch = this.el.yinNoteDisplay.parentElement;
+    const hidePitch = !t.noteName || t.noteName === '--';
+    if (pitch.hidden !== hidePitch) pitch.hidden = hidePitch;
     this.el.yinNoteDisplay.textContent = t.noteName || '--';
     const centsStr = t.midi !== null ? `${t.cents >= 0 ? '+' : ''}${t.cents}¢` : '0¢';
     this.el.yinDetailDisplay.textContent =
@@ -1710,14 +1720,15 @@ class PhaserApp {
     this.monitorEnabled = !this.monitorEnabled;
     this.engine.setMonitorEnabled(this.monitorEnabled);
     this.el.monitorToggleBtn.setAttribute('aria-pressed', String(this.monitorEnabled));
-    this.el.monitorBtnLabel.textContent = this.monitorEnabled ? 'Monitor On' : 'Monitor Off';
+    this.el.monitorBtnLabel.textContent = this.monitorEnabled ? 'Listening' : 'Monitor';
   }
 
   _setHarmonizerEnabled(enabled, save = true) {
     this.spark.harmonizer.enabled = Boolean(enabled);
     this.el.harmOnBtn.classList.toggle('is-active', enabled);
     this.el.harmOffBtn.classList.toggle('is-active', !enabled);
-    this.el.messinaStatusSummary.textContent = enabled ? 'Active (4-Voice + Dry)' : 'Bypassed (Dry)';
+    this.el.messinaStatusSummary.textContent = enabled ? 'On · 4 voices' : 'Off';
+    this.el.lumenStage.classList.toggle('with-harmony', enabled);
     this.lumen.setHarmonizerEnabled(enabled);
     this.engine.setDspParams({ harmonizerEnabled: enabled });
     this._updateContractInspector();
@@ -1845,7 +1856,8 @@ class PhaserApp {
       subLine.className = 'layer-sub-line mono-num';
       if (layer.durationMs > 0) {
         const dryNote = layer.harmonizerApplied && layer.dryPcmFloat32 ? ' · +Dry' : '';
-        subLine.textContent = `${formatTimecode(layer.durationMs)} · ${layer.bitDepth}-bit${dryNote}`;
+        subLine.textContent = `${formatTimecode(layer.durationMs)}${dryNote}`;
+        armBtn.title = `${layer.bitDepth}-bit WAV`;
       } else {
         subLine.textContent = idx !== this.armedLayerIndex ? 'Tap to select' : used ? 'Ready to overdub' : 'Ready to record';
       }
@@ -2069,25 +2081,12 @@ class PhaserApp {
       btn.className = `perf-pad${this.activePadIndices.has(pad.index) ? ' is-active' : ''}`;
       btn.dataset.padIndex = String(pad.index);
 
-      const top = document.createElement('span');
-      top.className = 'perf-pad-top';
-      const idxSpan = document.createElement('span');
-      idxSpan.className = 'perf-pad-index mono-num';
-      idxSpan.textContent = `PAD ${pad.index + 1}`;
-      const midiSpan = document.createElement('span');
-      midiSpan.className = 'perf-pad-midi mono-num';
-      midiSpan.textContent = pad.midiHint;
-      top.append(idxSpan, midiSpan);
-
       const labelSpan = document.createElement('span');
       labelSpan.className = 'perf-pad-label';
       labelSpan.textContent = pad.label;
 
-      const subSpan = document.createElement('span');
-      subSpan.className = 'perf-pad-sub mono-num';
-      subSpan.textContent = pad.sub;
-
-      btn.append(top, labelSpan, subSpan);
+      btn.title = [`Pad ${pad.index + 1}`, pad.midiHint, pad.sub].filter(Boolean).join(' · ');
+      btn.append(labelSpan);
 
       btn.addEventListener('pointerdown', async (e) => {
         e.preventDefault();
@@ -2136,7 +2135,10 @@ class PhaserApp {
         return;
       }
       this.activePadIndices.add(padIndex);
-      if (btnEl) btnEl.classList.add('is-active');
+      if (btnEl) {
+        btnEl.style.setProperty('--strike', String(0.12 + velocity / 420));
+        btnEl.classList.add('is-active');
+      }
 
       if (pad.isDrum) {
         this.instruments.triggerDrum(pad.drumId, velocity);
@@ -3314,7 +3316,7 @@ class PhaserApp {
       if (this.spark === spark && this._sparkRevision === revision) {
         this._lastCommittedRevision = revision;
         this._lastSaveError = null;
-        this.el.autoSaveStatus.textContent = 'Saved in IndexedDB';
+        this.el.autoSaveStatus.textContent = 'Saved locally';
         if (notify) this.showToast('Saved ' + spark.title);
       }
       try {
@@ -3385,7 +3387,7 @@ class PhaserApp {
       empty.className = 'empty-state';
       empty.textContent = query
         ? 'No saved sparks match your filter.'
-        : 'No sparks saved yet. Record a layer or tap Save Spark to build your offline library.';
+        : 'No sparks saved yet. Record a layer or tap Save to start your library.';
       this.el.takesList.appendChild(empty);
       return;
     }
@@ -3582,7 +3584,7 @@ class PhaserApp {
     this.armedLayerIndex = Math.max(0, restoredLayers.findIndex(l => !l.pcmFloat32?.length));
 
     this._resetRevisions();
-    this.el.autoSaveStatus.textContent = 'Saved in IndexedDB';
+    this.el.autoSaveStatus.textContent = 'Saved locally';
     this._memoryWarned = false;
     this.el.sparkTitleInput.value = this.spark.title;
     this.el.keySelect.value = KEY_ROOTS[this.spark.key] ? this.spark.key : 'C Major';
@@ -3665,6 +3667,7 @@ class PhaserApp {
     this._resetRevisions();
     this.el.autoSaveStatus.textContent = 'Ready to save locally';
     this.armedLayerIndex = 0;
+    this.showEmptyLayers = true;
     this.midiCaptureOriginMs = null;
     this._memoryWarned = false;
     this.forgeUndoStack = [];
